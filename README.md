@@ -362,6 +362,8 @@ npm run eval:score -- --results results/run-1.json # 输出汇总（Markdown 或
 
 分别报告完整任务成功率、严重事实错误、来源支撑、耗时、成本与基础设施失败；基础设施失败不计入成功率但单独列出。评测协议见 `docs/real-task-evaluation-20261105.md`。
 
+[工艺约束判断配对消融方案](SpinA_低成本配对消融实验方案.md)提供 12 个固定样品、复现脚本和盲审规则。两组使用同一模型与同一份证据，比较加入路线工具输出前后的表现，最多需要 24 次模型请求。
+
 ## 数据与产物
 
 仓库跟踪的文件只有代码、文档、测试和**演示库** `data/demo/spina.sqlite`（约 13.75 MB）。其余 `data/` 内容由使用者自备，已在 `.gitignore` 中排除；`data/README.md` 与 `data/demo/README.md` 说明了目录约定与演示库来源。
