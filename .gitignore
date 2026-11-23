@@ -13,3 +13,6 @@ exports/
 .workbuddy-ai/
 *.log
 .npmrc
+
+# 本地 libcurl 导出的 GitHub Cookie（含登录态），严禁入库
+http.proxy=
