@@ -1,0 +1,104 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { ExperimentStore } from './distillation/store.ts';
+import { selectLiteratureBackend } from './literature/backend.ts';
+import { syncLiteratureCorpus } from './literature/corpus.ts';
+import { indexLocalLiterature, localLiteratureStatus, searchLocalLiterature, verifyLocalLiterature } from './literature/local-index.ts';
+import { indexLiterature, literatureStatus, searchLiterature } from './literature/weknora.ts';
+
+const usage = `SpinA 全文索引
+
+  npm run literature -- index <来源清单.json|.jsonl> [--backend local|weknora]
+  npm run literature -- index --paper <paper_id> [--database <知识库.sqlite>] [--source body|si]
+  npm run literature -- search <查询> [--paper <paper_id>] [--source body|si] [--limit 8]
+  npm run literature -- status [文档 ID] [--paper <paper_id>] [--verify]
+  npm run literature -- sync [--database <库.sqlite>] [--limit 20] [--after 上批末尾ID] [--plan] [--verified-only]
+
+status --verify 逐个核对本地原件的 SHA-256，列出已变化和不可读的副本。无匹配文档或有文档失去全部有效副本时退出码为 1。
+本地索引可用 --index-path 指定，默认 data/literature/local-pages.sqlite。`;
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+async function paperManifest(id, file, kind) {
+  const db = file ? await ExperimentStore.openReadOnly(resolve(root, file)) : await ExperimentStore.openExisting(root);
+  if (!db) throw new Error('工作库不存在，可用 --database data/demo/spina.sqlite 选择只读演示库。');
+  try {
+    const record = db.getPaper(id);
+    if (!record) throw new Error(`知识库中没有论文：${id}`);
+    const sources = record.sources.filter(s => !kind || s.kind === kind).map(({ path, kind }) => ({ path, kind }));
+    if (!sources.length) throw new Error('所选论文与来源类型没有已记录的原件。');
+    return { input: { ...record.paper, sources }, digests: new Map(record.sources.filter(s => s.sha256).map(s => [s.path,s.sha256])) };
+  } finally { db.close(); }
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command || command === '--help' || args.includes('--help')) { console.log(usage); return; }
+  if (!['index', 'status', 'search', 'sync'].includes(command)) throw new Error(usage);
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    backend: { type: 'string' }, paper: { type: 'string' }, database: { type: 'string' }, source: { type: 'string' },
+    limit: { type: 'string' }, 'index-path': { type: 'string' },
+    after: { type: 'string' }, plan: { type: 'boolean' }, 'verified-only': { type: 'boolean' }, verify: { type: 'boolean' },
+  } });
+  if (values.verify && command !== 'status') throw new Error('--verify 只适用于本地 status 命令');
+  const requireLocal = command === 'sync' || values.verify;
+  if (requireLocal && values.backend && values.backend !== 'local') throw new Error('sync 和 status --verify 使用本地页索引');
+  if (command !== 'sync' && (values.after !== undefined || values.plan || values['verified-only'])) throw new Error('该选项仅供 sync 使用');
+  const selected = selectLiteratureBackend(requireLocal ? 'local' : values.backend, command === 'index' ? 'index' : 'search');
+  const local = selected.name === 'local';
+  const options = { indexPath: values['index-path'] };
+  if (!local && options.indexPath) throw new Error('--index-path 只适用于本地索引。');
+  if (values.source && !['body', 'si'].includes(values.source)) throw new Error('--source 只接受 body 或 si。');
+  if (values.database && command !== 'sync' && !(command === 'index' && values.paper)) throw new Error('--database 用于 sync 或 index --paper');
+  if (values.limit !== undefined && !['search','sync'].includes(command)) throw new Error('--limit 用于 search 或 sync');
+  let result;
+  if (command === 'sync') {
+    if (positionals.length || values.paper) throw new Error(usage);
+    const store = values.database ? await ExperimentStore.openReadOnly(resolve(root,values.database)) : await ExperimentStore.openExisting(root);
+    if (!store) throw new Error('工作库不存在，可用 --database data/demo/spina.sqlite');
+    try {
+      result = await syncLiteratureCorpus(root, store, { ...options, after: values.after, plan: values.plan, source: values.source,
+        verifiedOnly: values['verified-only'], limit: values.limit === undefined ? undefined : Number(values.limit) });
+      if (result.warnings.length || (!values.plan && !result.batch_coverage_complete)) process.exitCode = 1;
+    } finally { store.close(); }
+  } else if (command === 'search') {
+    const query = { query: positionals.join(' '), ...(values.paper && { paper_id: values.paper }),
+      ...(values.source && { source_kind: values.source }), ...(values.limit !== undefined && { limit: Number(values.limit) }) };
+    result = local ? await searchLocalLiterature(root, query, options) : await searchLiterature(root, query, selected.config);
+  } else if (command === 'status') {
+    if (positionals.length > 1 || values.source || (!local && (positionals.length !== 1 || values.paper))) throw new Error(usage);
+    const filter = { paper_id: values.paper, knowledge_id: positionals[0] };
+    if (values.verify) {
+      result = await verifyLocalLiterature(root, filter, options);
+      if (!result.sources || result.verification.unavailable_sources) process.exitCode = 1;
+    } else result = local ? await localLiteratureStatus(root, filter, options) : await literatureStatus(positionals[0], selected.config);
+  } else {
+    const index = (input, digests) => local ? indexLocalLiterature(root, input, { ...options, expectedDigests: digests })
+      : indexLiterature(root, input, selected.config, undefined, digests);
+    if (values.paper) {
+      if (positionals.length) throw new Error('index 使用来源清单或 --paper 中的一种。');
+      const { input, digests } = await paperManifest(values.paper, values.database, values.source);
+      result = await index(input, digests);
+    } else {
+      if (positionals.length !== 1 || values.source) throw new Error(usage);
+      const manifest = (await readFile(positionals[0], 'utf8')).replace(/^\uFEFF/, '');
+      if (positionals[0].toLowerCase().endsWith('.jsonl')) {
+        result = [];
+        for (const [i, line] of manifest.split(/\r?\n/).entries()) {
+          if (!line.trim()) continue;
+          try {
+            const input = JSON.parse(line);
+            result.push({ line: i + 1, paper_id: input?.paper_id, documents: await index(input) });
+          } catch (e) {
+            result.push({ line: i + 1, error: e instanceof SyntaxError ? '来源清单 JSON 无效' : String(e.message ?? e) });
+            process.exitCode = 1;
+          }
+        }
+      } else result = await index(JSON.parse(manifest));
+    }
+  }
+  console.log(JSON.stringify(result, null, 2));
+}
+
+main().catch(e => { console.error(e instanceof Error ? e.message : String(e)); process.exitCode = 1; });

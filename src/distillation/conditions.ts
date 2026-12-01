@@ -4,6 +4,7 @@ import { preparationChain } from './preparation.ts';
 import { isExtractionIssue, missingInformation, sourceLimitations } from './missing-information.ts';
 import { Type } from 'typebox';
 import { materialSynonyms, stepSynonyms } from './synonyms.ts';
+import { filterTargetPhases, prepareTargetFormula, TargetFormulaSchema, type TargetPhaseHit } from './phase-formula.ts';
 
 const bounds = {
   min: Type.Optional(Type.Number()), max: Type.Optional(Type.Number()),
@@ -11,6 +12,7 @@ const bounds = {
 };
 const numericBounds = { additionalProperties: false, anyOf: [{ required: ['min'] }, { required: ['max'] }] };
 export const PreparationConditionQuerySchema = Type.Object({
+  formula: Type.Optional(TargetFormulaSchema),
   metal_elements: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Z][a-z]?$' }), { minItems: 1, maxItems: 12 })),
   match: Type.Optional(Type.Union([Type.Literal('exact'), Type.Literal('superset')])),
   include_uncertain: Type.Optional(Type.Boolean({ default: true, description: '默认 true：包含历史待核对版本及可能匹配；false 同时排除这两类。' })),
@@ -30,6 +32,7 @@ export const PreparationConditionQuerySchema = Type.Object({
 
 export interface Bounds { min?: number; max?: number; min_inclusive?: boolean; max_inclusive?: boolean }
 export interface ConditionQuery {
+  formula?: string;
   metal_elements?: string[]; match?: 'exact' | 'superset'; include_uncertain?: boolean;
   step_terms?: string[]; temperature?: Bounds; duration?: Bounds & { unit?: 's' | 'min' | 'h' | 'd' };
   materials?: { terms: string[]; mode: 'listed' | 'not_listed' }[];
@@ -113,12 +116,14 @@ export function searchPreparationConditionsWith(store: ExperimentStore | null, q
   if (query.duration?.unit && !(query.duration.unit in seconds)) throw new Error('时长单位无效');
   if (query.step_terms?.some(term => !term.trim()) || query.materials?.some(filter => !filter.terms.length || filter.terms.some(term => !term.trim()) || !['listed', 'not_listed'].includes(filter.mode))) throw new Error('关键词不能为空');
   const metals = [...new Set(query.metal_elements ?? [])].sort();
+  const targetFormula = prepareTargetFormula(query.formula, metals, query.match);
   if (query.metal_elements && (!metals.length || metals.some(element => deriveMetalElements(element)?.join('|') !== element))) throw new Error('请提供有效金属集合');
   if (query.match && !['exact', 'superset'].includes(query.match)) throw new Error('金属匹配方式无效');
   const stored = store?.readPublishedVersions(include_uncertain) ?? { records: [], warnings: [] };
   const results: {
     paper: typeof stored.records[number]['record']['paper']; record_ref: RecordReference; sample_id: string; sample: string;
     possible: boolean; match_status: Exclude<State, 'no'>; review_required: true;
+    matched_phases?: TargetPhaseHit[];
     material_checks: { terms: string[]; mode: string; listed: boolean; evidence: { source_sample_id: string; field_path: string; fact: Fact }[] }[];
     step_matches: { source_sample_id: string; step_id: string | null; operation: string | null; state: Exclude<State, 'no'>;
       checks: { quantity: Quantity; field_path: string; fact: Fact; normalized_value: number | null; normalized_unit: string }[] }[];
@@ -132,8 +137,9 @@ export function searchPreparationConditionsWith(store: ExperimentStore | null, q
         signal?.throwIfAborted();
         if (!target.phases.some(phase => phase.role === 'target_spinel')) continue;
         const entries = [...record.match_entries, ...(include_uncertain ? record.candidate_match_entries ?? [] : [])].filter(entry => entry.sample_local_id === target.local_id);
-        const eligible = metals.length ? entries.filter(entry => (query.match === 'superset' ? entry.metal_elements.length > metals.length && metals.every(element => entry.metal_elements.includes(element)) : entry.element_key === metals.join('|'))) : entries;
-        if (metals.length && !eligible.length || !include_uncertain && !record.match_entries.some(entry => eligible.includes(entry))) continue;
+        const byMetal = metals.length ? entries.filter(entry => (query.match === 'superset' ? entry.metal_elements.length > metals.length && metals.every(element => entry.metal_elements.includes(element)) : entry.element_key === metals.join('|'))) : entries;
+        const { entries: eligible, matched_phases } = filterTargetPhases(target, byMetal, record.sources, targetFormula);
+        if ((metals.length || targetFormula) && !eligible.length || !include_uncertain && !record.match_entries.some(entry => eligible.includes(entry))) continue;
         scanned++;
         const chain = preparationChain(record.draft, target.local_id, signal), scope = new Set(chain.map(sample => sample.local_id));
         const reasons: string[] = [];
@@ -183,8 +189,9 @@ export function searchPreparationConditionsWith(store: ExperimentStore | null, q
         if (stepMatches.some(step => step.source_sample_id !== target.local_id)) reasons.push('含共用祖先字段，适用范围和子样品差异需复核');
         if (stepMatches.some(step => step.step_id === null)) reasons.push('含未绑定到具体步骤的样品变量，不能自动与步骤条件合并');
         const possible = !eligible.some(entry => record.match_entries.includes(entry));
-        if (possible) reasons.push('目标相金属集合尚无确定匹配');
+        if (possible) reasons.push(targetFormula ? '该目标相只有待核对的匹配记录' : '目标相金属集合尚无确定匹配');
         results.push({ paper: record.paper, record_ref: { paper_id: record.paper.paper_id, version, revision: record.revision, verified_at: record.verified_at },
+          ...(matched_phases ? { matched_phases } : {}),
           sample_id: target.local_id, sample: target.name, possible,
           match_status: definite && !reasons.length ? 'field_match' : 'needs_review', review_required: true,
           material_checks: materialChecks, step_matches: stepMatches, reasons });

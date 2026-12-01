@@ -1,0 +1,5 @@
+# WeKnora v0.9.0 uses MinerU's pre-4.1 uploads/jobs protocol.
+mineru==4.0.12
+docvortex==0.5.18
+filelock>=4.2.1,<5
+pypdf>=6.21.4,<8

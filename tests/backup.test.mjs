@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute, resolve } from 'node:path';
 import { ExperimentStore } from '../src/distillation/store.ts';
 import { ResearchStore } from '../src/research/store.ts';
-import { root, run } from './helpers/cli.mjs';
+import { newInvestigation, planMeasurement, recordMeasurement } from '../src/research/investigation.ts';
+import { root, run, runJson } from './helpers/cli.mjs';
 
 const fixtureRecord = () => ({
   schema_version: 1,
@@ -80,10 +82,53 @@ test('a tampered backup fails verification instead of being restored', async t =
   const verify = await run('src/backup.mjs', ['--verify', output]);
   assert.equal(verify.code, 1);
   assert.match(verify.stdout, /摘要不符|计数不符|知识摘要不符/);
+  const machineReport = await run('src/backup.mjs', ['--verify', output, '--json']);
+  assert.equal(machineReport.code, 1);
+  assert.equal(JSON.parse(machineReport.stdout).ok, false);
   const restore = await run('src/backup.mjs', ['--restore', output, '--to', join(directory, 'restored-bad')]);
   assert.equal(restore.code, 1);
   assert.match(restore.stderr, /拒绝恢复/);
   await assert.rejects(stat(join(directory, 'restored-bad', 'data/distillation/spina.sqlite')), /ENOENT/);
+});
+
+test('archive PDFs and named batch queues round-trip through a full backup', async t => {
+  const { directory, database } = await fixture(t);
+  const sourceRoot = join(directory, 'source');
+  const pdf = 'data/literature/new-500/supplement/fixture.pdf';
+  await mkdir(join(sourceRoot, 'data/literature/new-500/supplement'), { recursive: true });
+  await writeFile(join(sourceRoot, pdf), '%PDF-1.7 archived fixture');
+  const db = new DatabaseSync(database);
+  try {
+    const record = JSON.parse(db.prepare('SELECT record_json FROM papers WHERE paper_id = ?').get('BK-1').record_json);
+    record.sources.push({ id: 'src_2', kind: 'si', path: pdf, page_count: 1, empty_text_pages: [] });
+    db.prepare('UPDATE papers SET record_json = ? WHERE paper_id = ?').run(JSON.stringify(record), 'BK-1');
+  } finally { db.close(); }
+  const job = 'data/distillation/batch/jobs/new-500';
+  await mkdir(join(sourceRoot, job), { recursive: true });
+  await writeFile(join(sourceRoot, job, 'queue.json'), '[{"paper_id":"NEW-0001","status":"pending"}]');
+  const output = join(directory, 'archive-backup');
+  const created = await run('src/backup.mjs', ['--database', database, '--output', output, '--include-sources']);
+  assert.equal(created.code, 0, created.stderr);
+  const target = join(directory, 'archive-restore');
+  const restored = await run('src/backup.mjs', ['--restore', output, '--to', target]);
+  assert.equal(restored.code, 0, restored.stderr);
+  assert.equal(await readFile(join(target, pdf), 'utf8'), '%PDF-1.7 archived fixture');
+  assert.match(await readFile(join(target, job, 'queue.json'), 'utf8'), /NEW-0001/);
+});
+
+test('force restore rejects an existing SQLite journal before overwriting the database', async t => {
+  const { directory, relativeDatabase } = await fixture(t);
+  const output = join(directory, 'journal-backup');
+  assert.equal((await run('src/backup.mjs', ['--database', relativeDatabase, '--output', output])).code, 0);
+  const target = join(directory, 'restore-with-journal');
+  await mkdir(join(target, 'data/distillation'), { recursive: true });
+  const targetDb = join(target, 'data/distillation/spina.sqlite');
+  await writeFile(targetDb, 'existing work database');
+  await writeFile(`${targetDb}-wal`, 'existing WAL');
+  const restored = await run('src/backup.mjs', ['--restore', output, '--to', target, '--force']);
+  assert.equal(restored.code, 1);
+  assert.match(restored.stderr, /日志/);
+  assert.equal(await readFile(targetDb, 'utf8'), 'existing work database');
 });
 
 test('restoring into an empty directory reproduces the stored knowledge', async t => {
@@ -142,6 +187,101 @@ test('a light package stays knowledge-only and does not claim research artifacts
   const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'));
   assert.equal(manifest.research.included, false);
   await assert.rejects(stat(join(output, 'research.sqlite')), /ENOENT/);
+});
+
+async function withMeasurement(t, filename = 'instrument.csv') {
+  const f = await fixture(t);
+  const external = await mkdtemp(join(tmpdir(), 'spina-instrument-'));
+  t.after(() => rm(external,{recursive:true,force:true}));
+  const raw_file = join(external, filename), bytes = 'sample,value\ncontrol,310\ntest,295\n';
+  await writeFile(raw_file, bytes);
+  await writeFile(join(external,'unrelated.txt'), 'private neighboring file');
+  const source = join(f.directory, 'source'), research = await ResearchStore.open(source);
+  try {
+    const state = newInvestigation(research, {question:'fixture',metric:'η10',budget:1,candidates:[{
+      ref:{paper_id:'BK-1',version:'verified',revision:1,verified_at:fixtureRecord().verified_at},samples:['S1','S2'],doi:'',reason:'fixture',
+    }]});
+    const plan = {metric:'η10',protocol:'instrument A',conditions:'same',prediction:{
+      control:'control',treatment:'test',direction:'decrease',tolerance:0,unit:'mV',
+    }};
+    const reading = {control:'control',treatment:'test',metric:'η10',unit:'mV',protocol:plan.protocol,
+      actual_conditions:plan.conditions,control_value:310,treatment_value:295,raw_file};
+    for (let i=0;i<2;i++) {
+      const next = planMeasurement(research,state.id,plan).measurements.at(-1);
+      await recordMeasurement(research,state.id,next.id,reading);
+    }
+    return {...f, source, raw_file, bytes, state:research.getInvestigation(state.id)};
+  } finally { research.close(); }
+}
+
+test('full backups rebind an external registered file in the restored campaign, carry no neighboring files, and can be backed up again',async t=>{
+  const f=await withMeasurement(t);
+  const env={...process.env,SPINA_RESEARCH_DB:'missing-session-override.sqlite'};
+  const backup=await runJson('src/backup.mjs',['--root',f.source,'--full','--output','package','--json'],{env});
+  const inventory=backup.manifest.research.measurements;
+  assert.equal(inventory.reference_count,2);
+  assert.equal(inventory.files.length,1);
+  const [file]=inventory.files;
+  assert.equal(file.sha256,f.state.measurements[0].result.sha256);
+  assert.deepEqual(await readdir(join(backup.output,'measurements')),[file.sha256+'.csv']);
+  assert.equal(await readFile(join(backup.output,file.path),'utf8'),f.bytes);
+  assert.equal(await readFile(f.raw_file,'utf8'),f.bytes);
+  await rm(f.raw_file);
+  assert.equal((await runJson('src/backup.mjs',['--verify',backup.output,'--json'])).ok,true);
+  const restoredDir=join(f.directory,'recovered');
+  const restored=await runJson('src/backup.mjs',['--restore',backup.output,'--to',restoredDir,'--json']);
+  assert.ok(restored.ok);
+  const research=await ResearchStore.openFile(join(restoredDir,'data/research/research.sqlite'),true);
+  try {
+    const state=research.getInvestigation(f.state.id), restoredFile=join(restoredDir,'data/research',file.path);
+    assert.equal(state.revision,f.state.revision);
+    for (const [i,step] of state.measurements.entries()){
+      assert.equal(step.result.input.raw_file,restoredFile);
+      assert.equal(await readFile(step.result.input.raw_file,'utf8'),f.bytes);
+      assert.deepEqual({...step.result,input:{...step.result.input,raw_file:f.raw_file}},f.state.measurements[i].result);
+    }
+  } finally {research.close();}
+  const again=await runJson('src/backup.mjs',['--root',restoredDir,'--full','--output','package2','--json'],{env});
+  assert.deepEqual(again.manifest.research.measurements,inventory);
+  const original=await ResearchStore.openFile(join(backup.output,'research.sqlite'),true);
+  try{assert.equal(original.getInvestigation(f.state.id).measurements[0].result.input.raw_file,f.raw_file);}
+  finally{original.close();}
+});
+
+test('tampered or omitted raw files block a restore; a legacy archive warns about historical path-only receipts',async t=>{
+  const f=await withMeasurement(t);
+  const packagePath=join(f.directory,'checked');
+  const params=['--database',f.database,'--full','--output',packagePath,'--json'];
+  const {manifest}=await runJson('src/backup.mjs',params);
+  const raw=join(packagePath,manifest.research.measurements.files[0].path);
+  await writeFile(raw,'changed');
+  assert.equal((await run('src/backup.mjs',['--verify',packagePath])).code,1);
+  const refused=join(f.directory,'refused');
+  assert.equal((await run('src/backup.mjs',['--restore',packagePath,'--to',refused])).code,1);
+  await assert.rejects(stat(refused),{code:'ENOENT'});
+  await rm(raw);
+  delete manifest.research.measurements;
+  await writeFile(join(packagePath,'manifest.json'),JSON.stringify(manifest));
+  assert.equal((await run('src/backup.mjs',['--verify',packagePath])).code,1);
+  manifest.schema_version=1;
+  await writeFile(join(packagePath,'manifest.json'),JSON.stringify(manifest));
+  await rm(f.raw_file);
+  const legacy=await runJson('src/backup.mjs',['--verify',packagePath,'--json']);
+  assert.equal(legacy.ok,true);assert.match(legacy.warnings.join(' '),/旧版.*原路径/);
+  const restored=await runJson('src/backup.mjs',['--restore',packagePath,'--to',refused,'--json']);
+  assert.equal(restored.ok,true);assert.deepEqual(restored.warnings,legacy.warnings);
+  const target=join(f.directory,'missing-source');
+  assert.equal((await run('src/backup.mjs',['--database',f.database,'--full','--output',target])).code,1);
+  await assert.rejects(stat(target),{code:'ENOENT'});
+  assert.equal((await run('src/backup.mjs',['--database',f.database,'--output',target])).code,0);
+});
+
+test('a registered credential-shaped source is never collected into a full package',async t=>{
+  const f=await withMeasurement(t,'.env');
+  const output=join(f.directory,'protected');
+  const result=await run('src/backup.mjs',['--database',f.database,'--full','--output',output]);
+  assert.equal(result.code,1);assert.match(result.stderr,/实测原件/);
+  await assert.rejects(stat(output),{code:'ENOENT'});
 });
 
 test('the recovery drill proves backup, verify, restore and re-verify in one run', async t => {

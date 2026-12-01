@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,12 +53,57 @@ test('reads source pages and distinguishes SI from the body', async () => {
   } finally { await cleanup(root); }
 });
 
+test('source deduplication preserves PDF editions even when their extracted text is identical', async t => {
+  const root = await workspace();
+  t.after(() => cleanup(root));
+  const first = pdf('The same body text is present in both PDF editions.');
+  const different = Buffer.concat([first, Buffer.from('\n% Different PDF edition\n')]);
+  await Promise.all([writeFile(resolve(root, 'data/paper/first.pdf'), first),
+    writeFile(resolve(root, 'data/paper/copy.pdf'), first), writeFile(resolve(root, 'data/paper/edition.pdf'), different)]);
+  const sources = await readSources(root, ['first', 'copy', 'edition'].map(name => ({ path: `data/paper/${name}.pdf` })));
+  assert.deepEqual(sources.map(source => source.path), ['data/paper/first.pdf', 'data/paper/edition.pdf']);
+  assert.notEqual(sources[0].sha256, sources[1].sha256);
+});
+
 test('rejects documents outside the paper directory', async () => {
   const root = await workspace();
   try {
     await writeFile(join(root, 'private.pdf'), pdf('A PDF outside the authorized paper directory.'));
     await assert.rejects(readSources(root, [{ path: 'private.pdf' }]), /只能读取/);
   } finally { await cleanup(root); }
+});
+
+test('configured MinerU runs through the source reader and rejects an extraction with skipped pages', async t => {
+  const root = await workspace();
+  t.after(() => cleanup(root));
+  const path = 'data/paper/body.pdf';
+  await writeFile(resolve(root, path), pdf('Native text from the synthetic PDF source.'));
+  const originalPython = process.env.SPINA_MINERU_PYTHON;
+  process.env.SPINA_MINERU_PYTHON = process.execPath;
+  t.after(() => {
+    if (originalPython === undefined) delete process.env.SPINA_MINERU_PYTHON;
+    else process.env.SPINA_MINERU_PYTHON = originalPython;
+  });
+  const spawn = childProcess.spawn;
+  const page = { number: 1, text: 'MinerU text from the synthetic PDF source.', extraction_method: 'mineru', tables: [{ bbox: [10, 20, 300, 400], rows: [['Sample', 'Temperature'], ['A', '400 °C']] }] };
+  let pages = [page];
+  let replaceSource = false;
+  const mocked = t.mock.method(childProcess, 'spawn', (executable, args, options) => {
+    assert.equal(executable, process.execPath);
+    assert.match(args[2], /mineru\.py$/);
+    if (replaceSource) writeFileSync(resolve(root, path), pdf('The PDF was replaced while the external parser was running.'));
+    return spawn(executable, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(pages))})`], options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  const [source] = await readSources(root, [{ path }]);
+  assert.deepEqual(source.pages, [page]);
+  await assert.rejects(readSources(root, [{ path }], undefined, { expectedSha256: '0'.repeat(64) }), /原 PDF 已变化/);
+  pages = [page, { ...page, number: 3 }];
+  await assert.rejects(readSources(root, [{ path }]), /连续页码/);
+  pages = [page];
+  replaceSource = true;
+  await assert.rejects(readSources(root, [{ path }]), /来源已改变/);
 });
 
 test('reading an absent database does not create one', async () => {

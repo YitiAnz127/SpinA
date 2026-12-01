@@ -1,14 +1,27 @@
 # SpinA
 
-把尖晶石制备文献变成**可按金属集合检索的结构化实验记录**的 agent 工具。
+[项目能力与使用指南](SpinA_项目能力与使用指南.md) 提供可直接运行的例子、真实论文结果和数据覆盖范围。
 
-给定一批论文 PDF，SpinA 逐页提取文字、表格与页图，蒸馏出目标相、样品分支、原料用量、制备步骤与条件，再由一个独立的核验模型对照原文复核，最后写入本地 SQLite。之后的检索只读数据库，不再调用模型或读取 PDF。
+SpinA 是一个**尖晶石制备与科研工作台**。可以按金属和工艺筛选样品、回查论文原页，也可以启动一个持续保存的研究课题，围绕指定指标找对照、查反证并登记下一项测量。
 
-- 运行在 [Pi](https://github.com/badlogic/pi-mono) 1.1.0 原生 TUI 之上，11 个制备领域工具与 10 个研究分析工具通过扩展注册。
+给定论文 PDF，SpinA 逐页提取文字、表格与页图，整理目标相、样品分支、原料和工艺条件，由独立模型核验后写入本地知识库。全文检索可使用本地 SQLite 页索引或连接 WeKnora，用于回查论文正文和补充材料（SI）中的表格、图注和原文论述。
+
+## 先用起来
+
+在项目目录使用 Node.js 22.19 或更新版本。第一次可以先从演示库筛选样品，再按命令输出展开记录和反查证据。
+
+```powershell
+npm ci
+npm run demo -- search --metals Fe,Mn --limit 5
+```
+
+- 运行在锁定版本的 [Pi](https://github.com/earendil-works/pi) 原生 TUI 之上，提供制备检索、全文检索与研究分析工具。
 - 蒸馏使用 DeepSeek 官方 API，核验固定使用 `openai-codex/gpt-6.1-sol`。
-- 只做信息结构化，不判断论文结论是否正确，也不生成新配方。
+- 制备问答按原文报告已有条件。自主科研模式单独登记系统预测、观察、实验建议和研究者回填的实测结果。
 
 ## 它能做什么
+
+- 自主科研课题支持事前预测、按组成发现候选论文、正文和表格冲突检查、预算停止、中断恢复和实测回填。历史实验回放可逐轮检验选点策略。[使用方法](#自主科研) · [设计依据与训练方案](docs/auto-research-training.md)
 - 按目标尖晶石相的金属集合匹配样品，展开每个样品的制备方法（原料、配比、步骤、温度/时间/气氛等）。
 - 区分正文与 SI，扫描页本地 OCR，页图按来源与内容摘要隔离缓存。
 - 记录缺项（原文未报告）、来源限制（原文含糊/自相矛盾）与抽取问题（记录偏离原文），三者分开表达。
@@ -17,7 +30,7 @@
 - 离线只读浏览演示库，人工核对字段并留下审核记录，导出带版本绑定的候选对照，备份与恢复演练。
 - 研究分析层：材料身份分层关联、样品状态谱系、论文内系列设计、论断分歧解释、竞争假设区分、结构计算任务准备。
 
-## 三种启动场景
+## 命令行入口
 
 | 场景 | 命令 | 需要什么 | 不需要什么 |
 | --- | --- | --- | --- |
@@ -38,12 +51,12 @@
 | Poppler (`pdftoppm`) | 可选 | 普通文本页的原页图。未配置时只提供 OCR 页的原图。 |
 | Tesseract 语言包 | 可选 | 由 `npm run setup:pdf` 下载至 `.runtime/tessdata/`；OCR 由 `tesseract.js` 执行，无需安装系统 Tesseract。 |
 
-## 快速开始
+## 源码配置
 
 ```powershell
 git clone https://github.com/YitiAnz127/SpinA.git
 cd SpinA
-npm install
+npm ci
 
 # 1. 先看当前环境缺什么（不联网）
 npm run doctor
@@ -56,7 +69,7 @@ npm run demo -- search --metals Ni,Co --limit 5
 npm run setup:pdf
 
 # 配置蒸馏密钥（也可以进 TUI 后 /login）
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 # 编辑 .env，填写 DEEPSEEK_API_KEY=
 
 # 准备论文目录
@@ -104,15 +117,83 @@ npm run demo -- evidence --paper SPINA-0093 --sample S3 --field samples.S3.steps
 
 - 温度单位 °C；时长 `--dur-unit s|min|h|d`，默认 `h`；范围默认包含端点，用 `--temp-min-exclusive` 排除端点。
 - `route` 是整条路线约束，不是单步筛选：聚合样品及共用祖先的全部步骤，结果分满足/不满足/无法判断；缺少时长的步骤只给下界。详见下文“整条路线约束”。
-- `sample` / `evidence` 可用 `--version verified|uncertain` 指定版本；不指定时选择真正包含该样品的版本，并打印实际 `record_ref`。
+- 检索输出的展开命令会保留数据库和完整记录版本。样品详情也会给出库存证据的反查命令。复制这些命令可沿着同一条记录核对，版本已经更新时请重新检索。
+- 手动调用 `sample` 或 `evidence` 时，可以用 `--version verified|uncertain` 指定版本，也可以同时传 `--revision` 和 `--verified-at` 锁定版本修订。默认选择包含该样品的版本，并打印实际 `record_ref`。
 - 所有子命令都支持 `--json`，输出与领域工具一致的结构，便于脚本处理。
 - `--database <路径>` 可指向其他数据库，仍以只读方式打开。
 
 演示库只用于浏览与试用；需要检索自己的语料时，把论文放进 `data/paper/` 后蒸馏，写入的是工作库 `data/distillation/spina.sqlite`。
 
+## MinerU 与 WeKnora
+
+**结构化蒸馏**使用 MinerU 解析全文，沿用 `/distill`、批处理、独立核验与 SQLite 入库。MinerU 负责逐页文字、图注、公式和表格。简单表格提供单元格行列，合并单元格保留在布局中供人工核读。解析器会校验原 PDF 的页数和页序。
+
+在项目目录安装独立环境，并把对应的解释器路径写进 `.env`。
+
+```powershell
+uv venv .runtime/mineru
+uv pip install --python .runtime/mineru/Scripts/python.exe -r requirements-mineru.txt
+```
+
+```dotenv
+SPINA_MINERU_PYTHON=.runtime/mineru/Scripts/python.exe
+SPINA_MINERU_TIER=basic
+```
+
+Linux/macOS 上将解释器路径换成 `.runtime/mineru/bin/python`。默认使用本机 SDK，Basic 首次运行会下载模型。也可将 `SPINA_MINERU_URL` 指向与该 SDK 协议匹配的自建 MinerU 服务。未配置 `SPINA_MINERU_PYTHON` 时沿用已有 PDF 解析器。已启用的 MinerU 失败会报告具体错误，供排查文件或配置。
+
+**本地全文检索**按来源文件和 PDF 页序建立 SQLite FTS5 索引，按 BM25 返回片段、页序和文件摘要。可先索引一篇有本地原件的论文。相同文件再次导入会复用索引；原件变化后应重新导入。没有配置 WeKnora 时默认选择本地检索，也可以显式传 `--backend local`。可用 `SPINA_LOCAL_INDEX` 为项目内的其他页索引指定路径。[SQLite FTS5](https://www.sqlite.org/fts5.html#the_bm25_function) · [BEIR 检索基准](https://arxiv.org/abs/2104.08663)
+
+```powershell
+npm run literature -- index --backend local --paper SPINA-0202 --database data/demo/spina.sqlite
+npm run literature -- search "η10 过电位" --backend local --paper SPINA-0202 --source body
+npm run literature -- status --backend local
+npm run literature -- status --verify --paper SPINA-0202
+```
+
+已入库的许多论文可以按批次整理。先用 `npm run literature -- sync --plan --database data/demo/spina.sqlite --limit 20` 检查 PDF 文件头及记录中已绑定的摘要，再去掉 `--plan` 执行。下一批使用返回的 `next_after` 作为 `--after`。对于已建索引的文档，`status --verify` 会列出每份本地副本的核对结果。只要还有一份摘要匹配的副本，该文档就能继续检索。指定范围没有文档，或任一文档失去全部有效副本时，命令退出码为 1。
+
+**WeKnora 全文检索**可由服务端调用 MinerU 建索引并返回片段和页码。按 [WeKnora 部署文档](https://github.com/Tencent/WeKnora/blob/v0.9.0/website-docs/01-getting-started/02-installation.md) 启动 v0.9.0。在 WeKnora 配置自建 MinerU 地址，创建文档知识库并绑定 embedding 模型。v0.9.0 调用 MinerU 4.0 的 `/v1/uploads` 和 `/v1/parse/jobs`，服务端用 `requirements-mineru-weknora.txt` 安装到独立环境。SpinA 的本机蒸馏可继续使用 4.2.3。 [MinerU 4.1 协议变更](https://opendatalab.github.io/MinerU/zh/reference/migration_4_1/)
+
+```powershell
+uv venv .runtime/mineru-weknora
+uv pip install --python .runtime/mineru-weknora/Scripts/python.exe -r requirements-mineru-weknora.txt
+New-Item -ItemType Directory -Force .runtime/mineru-server | Out-Null
+Push-Location .runtime/mineru-server
+../mineru-weknora/Scripts/mineru-kit.exe api-server --host 127.0.0.1 --port 18084 --tier basic
+Pop-Location
+```
+
+若 WeKnora 在 Docker Desktop 中运行，可将 WeKnora 的 MinerU 地址设为 `http://host.docker.internal:18084`。按 `.env.example` 填写 `SPINA_WEKNORA_URL`、`SPINA_WEKNORA_KB_ID` 和具有 `retrieve` 权限的 `SPINA_WEKNORA_API_KEY`。上传可配置独立的 `SPINA_WEKNORA_INGEST_KEY`，该密钥需要 `ingest` 权限。
+
+在本地写入一份论文来源清单。正文和 SI 各占一项，文件放在 `data/paper/` 或新增主清单的 `fulltext/`、`supplement/` 归档中。已收录的 `paper_id` 可省略 `doi` 和 `title`。
+
+```json
+{
+  "paper_id": "LOCAL-0001",
+  "doi": "10.1234/example.2026.001",
+  "title": "论文真实题名",
+  "sources": [
+    { "path": "data/paper/new-paper.pdf", "kind": "body" },
+    { "path": "data/paper/new-paper-si.pdf", "kind": "si" }
+  ]
+}
+```
+
+```powershell
+npm run literature -- index paper-sources.json
+npm run literature -- status <knowledge_id>
+npm run literature -- search "哪些论文在 SI 中解释了煅烧气氛？"
+npm run literature -- search "Table S1" --paper NEW-0157 --source si
+```
+
+上传返回 `knowledge_id` 与处理状态，等待 `completed` 后查询。批量导入可使用 `.jsonl`，每行一篇的来源清单。失败的行会报告行号，其余行继续导入。TUI 也可以直接问全文问题，由 `search_literature` 返回候选片段，并按 DOI、正文/SI、文件版本和 PDF 页码回读。若原文件变化，先索引新文件。缺少页码的片段可用于发现候选论文，引用时应再定位原页。
+
+已知论文时可用 `--paper` 在该论文内检索。加 `--source body` 或 `--source si` 可限定来源。范围内的文件先校验索引版本，再参与排序。`scope.available_sources` 为 0 时返回空结果。
+
 ## 单篇蒸馏
 
-已有题录（`data/literature/selected-500.jsonl` 中存在的 `paper_id`）可以只给 ID：
+原题录以及 `data/literature/new-500/metadata.jsonl` 中 `selected: true` 的主清单可用 `paper_id` 直接蒸馏。程序先在 `data/paper/` 按 DOI 查找文件，也会根据采集台账查找新增主清单归档中的已获取正文和 SI。台账标记正文待核验时，可核实原件后通过 `sources` 明确指定正文。
 
 ```text
 /distill SPINA-0001
@@ -135,7 +216,7 @@ npm run demo -- evidence --paper SPINA-0093 --sample S3 --field samples.S3.steps
 在对话中把这段 JSON 交给 agent，或 `/distill` 后接 JSON。规则：
 
 - `paper_id` 只能包含字母、数字、下划线和连字符，建议 `LOCAL-0001` 这类自有前缀。
-- `doi` 必须形如 `10.xxxx/...`；`sources` 为 1–8 个文件，单个不超过 50 MiB，且必须在 `data/paper/` 内。
+- `doi` 必须形如 `10.xxxx/...`。`sources` 为 1–8 个文件，单个不超过 50 MiB，文件须在本文所列的本地论文来源目录内。
 - 发布过一次后，再跑只需同一个 `paper_id`；补 SI 或换正文时，`sources` 要给本次使用的完整文件列表（包括保留的正文）。
 
 执行流程：
@@ -149,7 +230,7 @@ npm run demo -- evidence --paper SPINA-0093 --sample S3 --field samples.S3.steps
 
 ## 批处理
 
-批处理需要一个论文清单：`data/literature/selected-500.jsonl`，每行一个 JSON：
+批处理支持原清单 `data/literature/selected-500.jsonl` 和新增主清单 `data/literature/new-500/metadata.jsonl`。原清单每行一个 JSON。
 
 ```json
 {"paper_id":"SPINA-0001","doi":"10.1016/xxxx","title":"..."}
@@ -169,11 +250,21 @@ npm run batch -- --only SPINA-0006 --check-only
 npm run batch -- --only SPINA-0006 --repair-existing
 ```
 
+```powershell
+# 预检新增主清单的全部 500 项，输出来源和状态
+npm run batch -- --catalog new-500 --after NEW-0000 --dry-run
+
+# 预检指定论文，按 ID 自动选择主清单
+npm run batch -- --only NEW-0157,NEW-0235 --dry-run
+```
+
+预检只读取文件信息和已有发布状态。输出区分 `ready`、`already_published` 和 `source_unavailable`。`ready` 表示来源文件已找到，正文识别和科学核验在实际蒸馏时完成。待核对版也会作为已有发布记录列出，并标明 `verification: uncertain`。新增主清单默认使用 `data/distillation/batch/jobs/new-500/`，可用 `--catalog new-500 --status` 查看状态。
+
 - 默认并发 2 篇，`SPINA_BATCH_CONCURRENCY` 可设 1–4。
 - 批处理与交互工具均使用定点补丁修正，保留未改字段；最多修正 3 次，最后一次按保守收敛规则处理。新回复和缓存回复均先做结构校验。
 - 来源缺失的论文单列，已有发布记录默认跳过。
 - 任务失败时用 `error_kind` 区分超时、取消、配额、网络、结构及来源问题。网络与超时最多重试 2 次；用户取消、结构错误不会触发自动重试，配额耗尽沿用等待恢复机制。默认 20 分钟请求超时不变。
-- 在 `data/distillation/batch/control.json` 写入 `{"stop": true}` 可在当前论文完成或等待期间停止；继续前清除该标记，再执行同一命令。
+- 在当前队列目录的 `control.json` 写入 `{"stop": true}` 可在当前论文完成或等待期间停止。继续前清除该标记，再执行同一命令。
 
 ### 单实例锁、状态与恢复
 
@@ -181,6 +272,7 @@ npm run batch -- --only SPINA-0006 --repair-existing
 
 ```powershell
 npm run batch -- --status     # 锁状态、控制状态、队列计数、需要处理的任务（不调用模型）
+npm run batch -- --recover --dry-run  # 只读预览哪些任务会重排、跳过或继续等待
 npm run batch -- --recover    # 对照数据库终态重排队列（不调用模型）
 ```
 
@@ -194,11 +286,14 @@ npm run batch -- --recover    # 对照数据库终态重排队列（不调用模
 npm run review -- list                                  # 按四类问题列出待核对项
 npm run review -- list --category matching --limit 20   # 只看影响目标相匹配的问题
 npm run review -- show --paper SPINA-0020               # 字段、短引文、页码、样品树、审核历史
+npm run review -- template --paper SPINA-0020 --output review.json
 npm run review -- apply --file review.json --dry-run    # 先演练
 npm run review -- apply --file review.json              # 发布新修订并写入审核记录
 npm run review -- history --paper SPINA-0020
 npm run review -- pending-repair                        # 审核人要求模型重抽的问题
 ```
+
+模板固定论文修订，列出待处理问题的编号、字段和原文引文。填写 `reviewer` 和 `decisions` 后再预览。若要在确认或修正字段时一并关闭某个问题，把模板中的 `field_path`、`issue_index` 同时写入这条决定，并给出理由。省略编号时只审核字段。已解决的问题仍可通过 `list --all` 和 `history` 追溯。用演示库练习时，在 `template` 与 `apply --dry-run` 中都传入 `--database data/demo/spina.sqlite`。
 
 分类：影响目标相匹配（含 `affects_matching` 或相/样品归属错误）、数值或单位错误、步骤归属、来源缺失或冲突。四类决定：
 
@@ -221,6 +316,67 @@ npm run export -- --select selection.json --format csv --output exports/组会�
 ```
 
 每个单元格保留样品与字段归属（Markdown 用〔…〕标注，JSON 给出完整 `field_path`），并写入导出时的查询条件、时间与每个样品的 `record_ref`。不跨论文合并“最好条件”，也不把不同来源的数值拼成一格。文件默认写到 `exports/`，已存在时拒绝覆盖（`--force` 可覆盖）；库更新后旧文件保持原样。
+
+## 自主科研
+
+历史课题可用 `npm run research -- list --query 温度 --limit 10` 查找。用 `npm run research -- report --id <课题编号> --output exports/课题报告.md` 导出带原文引文、各版预测及实测反馈的完整 Markdown。省略 `--output` 时输出到终端。Pi 内的 `get_research_investigation` 也可取 `view=report`。
+
+如果要复核“升高热处理温度是否改变析氧过电位”，可将研究变量和需要对齐的来源数写入课题。以下示例按种子样品已记录的唯一组成寻找候选，先用论文总预算 2 进行核查。
+
+```powershell
+npm run research -- start --question "不同论文能否复核同一温区的析氧差异？" --paper SPINA-0202 --metric "OER eta10" --factor temperature --min-studies 2 --budget 2 --database data/demo/spina.sqlite
+npm run research -- synthesis --id <课题编号>
+```
+
+`synthesis --json` 给出逐对照引文、研究变量的原值、统一方向后的差值和未对齐的字段。相同 DOI、原件摘要或同篇复核合并计数。跨文分组要求具体指标、材料和样品状态、制备工序与取值区间、共同制备条件和测量协议匹配。过电位还要核对反应、电流密度、面积归一化、参比标尺等条件。两个来源给出相反变化时分别列出方向。默认单篇行为仍可用；`HER eta10` 和 `OER eta10` 分别对应析氢和析氧。同一页的正文/SI 候选只影响查证顺序，进入综合还需要原文样品与数值依据。材料主张的证据核查与电化学对照设计分别参考了以下原始研究。[Matter-of-Fact 基准与开源实现](https://github.com/cognitiveailab/matter-of-fact) · [McCrory 等的 HER/OER 测量研究](https://doi.org/10.1021/ja510442p)
+
+在 Pi 中输入 `/research 研究 SPINA-0202 中处理温度和气氛对 OER η10 的影响，并指出需要怎样的对照`。已有课题可以输入 `/research 继续 inv_…`。无在线对话模型时，命令行也能执行取证与比较。
+
+```powershell
+npm run research -- start --question "同一气氛中处理温度如何影响 η10？" --paper SPINA-0202 --metric eta10 --database data/demo/spina.sqlite
+npm run research -- list
+npm run research -- status --id <课题编号> --json
+npm run research -- resume --id <课题编号> --paper <补充论文编号>
+```
+
+原文取证需要本地正文或 SI。按论文编号启动时，研究范围为该文及其样品。添加 `--formula NiCo2O4` 可从核验版记录中继续选择同计量组成的样品系列。默认最多核查 3 篇，`--budget` 设置课题总篇数，`--steps` 设置本次最多执行几篇。用 `--discover-query "nickel cobalt spinel oxygen evolution"` 可在本地证据用尽后查 Crossref 题录，候选 DOI 获得原件并入库后可用 `resume --paper` 继续。制备记录更新时，冻结的旧修订会留下中止原因。
+
+有数值预测时，在 start 命令中依次指定 `--sample 对照ID --sample 处理ID --direction increase --unit mV --tolerance 5`。方向支持 `increase`、`decrease` 和 `within_tolerance`，容差应来自课题设计。系统先保存预测，再读取原件。报告保留同端点的原表值、来源页码、比较差值、同时改变的条件、冲突与待查事项。每篇论文独立判读，详细引文和读取文件摘要在 JSON 中。
+
+**修订竞争解释**。在 Pi 中让 SpinA “根据这个课题已保存的证据提出两种可反驳解释，并指出怎样区分”。也可用 `npm run research -- hypothesize --id <课题编号> --file hypotheses.json`。输入包含取证 `step_id` 和 2–4 条假设。每条有 `statement`、`evidence`（样品、来源、原页和端点）、`predicts`（可观测量与预期）、`falsifiers`（观察与反驳结果）。系统把锚点与课题中实际读到的行、引文或冲突核对，再登记新版本。报告展示最新一版；完整历史可用 `status --json` 查看。补齐本地原件后，`resume --id <课题编号> --paper <论文编号> --recheck` 会重新取证并保留上次记录，每次复核占一个论文预算名额。
+
+**录入实测**。用 `measure-plan --id <课题编号> --file plan.json` 保存下一项测量，取得 `measure_…` 编号。可用 `hypothesis_id` 关联本课题已登记的假设。以下示例的样品、条件与容差仅演示输入格式。
+
+```json
+{
+  "metric": "eta10",
+  "protocol": "OER-P1",
+  "conditions": "同一批前驱体，按实验单 T1 处理",
+  "prediction": {"control": "A", "treatment": "B", "direction": "increase", "unit": "mV", "tolerance": 5}
+}
+```
+
+实验者将 `control`、`treatment`、`metric`、`unit`、`protocol`、`actual_conditions`、`control_value`、`treatment_value` 和 `raw_file` 写入 result.json，执行 `npm run research -- measure-result --id <课题编号> --step <测量编号> --file result.json`。原件路径相对 result.json；系统记录文件 SHA-256 和提交的读数。条件或协议发生变化时保留实际值并送回复核，读数解释由实验者负责。课题和回填记录保存在研究 SQLite 库。
+
+**历史实验选点**。将作者公开的 `K2CO3-all.csv` 保存在本地。按相同的 CSV、种子和预算创建独立运行文件，即可比较人工或 Pi 选择、固定种子随机顺序和基于已揭示近邻的选择。[作者固定版本 CSV](https://github.com/AccelerationConsortium/gremlin/blob/4e4a30b4d12b0e3f55f0990bb2edaaff0c34bfe6/data/K2CO3-all.csv)
+
+```powershell
+npm run replay -- start --run .runtime/replay/manual.sqlite --csv K2CO3-all.csv --seed 7 --budget 5
+$env:SPINA_REPLAY_RUN = '.runtime/replay/manual.sqlite'
+$env:SPINA_REPLAY_CSV = 'K2CO3-all.csv'
+npm start
+```
+
+在 Pi 输入 `/replay`。模型看到五个实验变量、剩余候选和已揭示历史；每轮提交选择、单相概率和依据后才揭示该条件的一条历史测量。`/replay status` 查看进度。也可用 `npm run replay -- --help` 查看分步 CLI；将 `start` 换为 `baseline` 或 `auto` 并指定不同的运行文件，即可离线运行两种参考策略。回放保存命中次数、首次命中轮次和 Brier 分数。
+
+要按多个种子比较历史选点策略，可运行下列命令，输出逐种子的累计命中、首次命中轮次和配对差值。已有的人工或 Pi 轨迹可以重复传 `--manual <运行.sqlite>`；只比较同源数据、相同种子和预算下已完成的运行。固定查表参照 BayBE 的实验回测，同预算随机对照参照 NeurIPS 2020 黑箱优化挑战。该竞赛的原任务是机器学习超参数搜索，SpinA 的计分对象是这份材料数据的 XRD 单相标签。[BayBE 回测示例](https://emdgroup.github.io/baybe/stable/examples/Backtesting/full_lookup.html) · [NeurIPS 竞赛组织者论文](https://proceedings.mlr.press/v133/turner21a.html)
+
+```powershell
+npm run replay -- benchmark --csv K2CO3-all.csv --dir .runtime/replay/paired --seeds 1,2,3,4,5,6,7,8 --budget 5
+npm run replay -- verify --run .runtime/replay/manual.sqlite --csv K2CO3-all.csv
+```
+
+`verify` 可以在回放中途或结束后运行，逐项核对 CSV 摘要、候选条件、回合顺序和已揭示的结果。评测复用已有运行时也执行这些检查。
 
 ## 研究分析层（F1–F6）
 
@@ -266,7 +422,7 @@ npm run research -- observe --paper SPINA-0081 --metric oer_overpotential --map 
 - **测量条件**：从表头、条件列与页面文字读取光源、牺牲剂、电解质、方法与助催化剂；缺失标 `unknown`，不补默认值。
 - **可比性**：同指标、同单位、同方法、同条件、同修订版才输出差值；否则 `incomparable`、`delta=null` 并说明缺什么。
 - **版本绑定**：观察保存 `record_ref` 与样品化学指纹；论文重新蒸馏后用 `continuity` 判断是“样品未变、只需复核数值”还是“样品已被改写”。
-- **边界**：只读表格，不读曲线图；合并单元格/多级表头会报告未解决。需要 `data/paper/` 中的原件与 pdfplumber。
+- **边界**：只读表格，不读曲线图；合并单元格/多级表头会报告未解决。需要本地论文原件，以及开启表格提取的解析器。
 
 ### 跨版本证据连续性
 
@@ -340,6 +496,8 @@ npm run research -- continuity --paper SPINA-0081
 
 ## 备份与恢复
 
+完整工作包会从标准研究库快照提取已登记的实测原件，按 SHA-256 去重并校验。恢复后课题指向目标目录中的附件。同目录的无关文件不会随实测原件复制。另设路径的回放库、本地全文页索引和外部检索服务需单独管理。
+
 ```powershell
 npm run backup                                   # 轻量包：只含可查询知识
 npm run backup -- --full                         # 完整工作包：任务产物、批处理队列、配置摘要
@@ -362,7 +520,7 @@ npm run eval:score -- --results results/run-1.json # 输出汇总（Markdown 或
 
 分别报告完整任务成功率、严重事实错误、来源支撑、耗时、成本与基础设施失败；基础设施失败不计入成功率但单独列出。评测协议见 `docs/real-task-evaluation-20261105.md`。
 
-[工艺约束判断配对消融方案](SpinA_低成本配对消融实验方案.md)提供 12 个固定样品、复现脚本和盲审规则。两组使用同一模型与同一份证据，比较加入路线工具输出前后的表现，最多需要 24 次模型请求。
+研究任务的题集、对照条件和计分方式见[真实任务评测协议](docs/real-task-evaluation-20261105.md)。
 
 ## 数据与产物
 
@@ -404,7 +562,7 @@ Copy-Item data\demo\spina.sqlite data\distillation\spina.sqlite
 | `get_distillation_result` | 按 `paper_id` 读已入库记录，或按 `run_id` 读任务状态。 |
 | `get_sample_preparation` | 读取指定版本的单个样品及其共用祖先流程，保留各层步骤、差异、短引文和限制，供主模型展开方法。 |
 | `get_preparation_evidence` | 按样品及字段 ID 反查锁定版本的原始值、状态、限定和库存短引文，不依赖 PDF。 |
-| `search_spinel_experiments` | 按金属集合检索样品。 |
+| `search_spinel_experiments` | 按金属集合或目标相的固定化学式检索样品。化学式命中保留相 ID、组成字段、来源页和并存相。 |
 | `search_preparation_conditions` | 跨论文按同一步骤的温度、时长及原料名称筛选字段候选，保留版本、字段证据和待复核情况。 |
 | `search_route_constraints` | 聚合整条路线的最高温度、总时长与必需/排除操作，返回满足/不满足/无法判断三态。 |
 | `repair_uncertain_paper` | 对指定疑惑记录做定点修正。 |
@@ -518,8 +676,8 @@ npm run report -- --database data/demo/spina.sqlite --catalog data/literature/se
 ## 已知限制
 
 - **核验通道固定**：必须能通过 Pi 完成 ChatGPT OAuth 登录并使用 `openai-codex/gpt-6.1-sol`；没有该订阅时只能做提取与草稿，无法完成入库流程。
-- **单目录工具**：论文必须位于 `data/paper/` 内，不能读取项目外部路径。
-- **条件筛选范围**：单步筛选支持温度、时长和原料；整条路线支持最高温度、总时长与必需/排除操作的三态判断，但并行/替换关系仍需人工确认，缺少时长的步骤只给下界。RAG 尚未接入。
+- **本地来源目录**：论文原件位于 `data/paper/` 或新增主清单的 `fulltext/`、`supplement/` 归档内。
+- **条件筛选范围**：单步筛选支持温度、时长和原料。整条路线支持最高温度、总时长与必需或排除操作的三态判断，并行与替换关系仍需人工确认，缺少时长的步骤只给下界。全文检索入口见上文“MinerU 与 WeKnora”。
 - **只在 Windows 实测**：脚本对 Windows/macOS/Linux 做了分支，但开发与验证环境是 Windows 11 + Node 24。
 - **批处理单进程**：并发只在进程内；同一工作库的第二个写入进程会被项目级锁拒绝，而不是靠文档提醒。跨主机共享同一份数据库文件仍不在支持范围。
 - **人工核对的范围**：只能确认/修正已定位到具体字段的内容；`samples`、`reader_view.*` 这类指向整段或派生视图的问题只能保留冲突或请求模型重抽。审核不重新读取 PDF，引文来自库存证据。
@@ -532,7 +690,7 @@ npm run report -- --database data/demo/spina.sqlite --catalog data/literature/se
 
 ```powershell
 npm run check   # .mjs 语法、TypeScript 与批处理 .mjs 严格类型检查
-npm test        # node --test
+npm test        # 仅运行 tests/ 和 evals/ 下的项目测试
 npm run doctor  # 环境诊断
 npm run demo    # 只读演示
 ```

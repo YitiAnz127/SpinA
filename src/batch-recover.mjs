@@ -31,12 +31,20 @@ export function reconcileQueue(queue, options) {
       report.already_published.push(item.paper_id);
       continue;
     }
+    if (!published && ['published', 'published_uncertain', 'already_published'].includes(item.status)) {
+      item.status = 'pending';
+      item.message = '恢复：当前数据库中没有队列所指的发布记录，已重新排队';
+      delete item.finished_at; delete item.revision; delete item.error_kind; delete item.resume_at;
+      report.reset_pending.push(item.paper_id);
+    }
     const active = item.status === 'running' || item.status === 'claimed';
-    const waiting = typeof item.status === 'string' && item.status.startsWith('waiting_');
-    const expiredWait = waiting && Boolean(item.resume_at) && Date.parse(String(item.resume_at)) <= now;
+    const waiting = item.status === 'waiting_for_quota' || item.status === 'waiting_for_network';
+    const expiredWait = waiting && !(Date.parse(item.resume_at ?? '') > now);
     if (active || expiredWait) {
       item.status = 'pending';
       delete item.resume_at;
+      delete item.error_kind;
+      delete item.finished_at;
       item.message = active ? '恢复：上次进程未留下终态，已重排为待处理' : '恢复：等待窗口已过，已重排为待处理';
       report.reset_pending.push(item.paper_id);
     } else if (waiting) report.waiting_kept.push(item.paper_id);
@@ -54,4 +62,29 @@ export function reconcileQueue(queue, options) {
  */
 export function statusCounts(queue) {
   return Object.fromEntries([...new Set(queue.map(item => item.status))].map(status => [status, queue.filter(item => item.status === status).length]));
+}
+
+/** An explicit --only selection goes through the live database check inside processItem.
+ * A terminal queue label cannot veto an explicitly requested check/repair.
+ * @param {QueueEntry[]} items @param {boolean} explicit @param {boolean} [checkOnly] */
+export function queueSelectedForRetry(items, explicit, checkOnly = false, now = Date.now()) {
+  for (const item of items) {
+    const waiting = item.status === 'waiting_for_quota' || item.status === 'waiting_for_network';
+    if (waiting && Date.parse(item.resume_at ?? '') > now) continue;
+    if (!waiting && item.status !== 'source_unavailable' && !(item.status === 'checked' && !checkOnly) && !explicit) continue;
+    item.status = 'pending';
+    delete item.finished_at; delete item.resume_at; delete item.error_kind; delete item.revision; delete item.message;
+  }
+}
+
+/** Choose available work before reserving the earliest outstanding wait after a restart.
+ * @template {QueueEntry} T @param {T[]} items @param {Record<string, string>} active */
+export function nextBatchItem(items, active) {
+  let earliest;
+  for (const item of items) {
+    if (item.status === 'pending') return item;
+    if (active[item.paper_id] || !['waiting_for_quota', 'waiting_for_network'].includes(item.status)) continue;
+    if (!earliest || Date.parse(item.resume_at ?? '') < Date.parse(earliest.resume_at ?? '')) earliest = item;
+  }
+  return earliest;
 }

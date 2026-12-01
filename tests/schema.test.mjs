@@ -9,6 +9,24 @@ test('reads a single JSON payload but rejects prose and extra payloads', () => {
   assert.throws(() => parseModelJson('{} {}'));
 });
 
+test('compact missing facts retain source text without defaulting to a reported value', () => {
+  const raw = 'The authors describe a mixed-oxide support.';
+  const evidence = [{ source_id: 'src_1', page: 1, quote: raw }];
+  const sources = [{ id: 'src_1', pages: [{ number: 1, text: raw }] }];
+  const parse = fields => schema.parseDraft(JSON.stringify({ assessment: 'original_experiments', samples: [{
+    local_id: 's1', name: 'Support', material_state: 'as_prepared', method: { raw, evidence, ...fields },
+  }] }));
+  for (const status of ['not_reported', 'source_missing']) {
+    const draft = parse({ status });
+    assert.equal(draft.samples[0].method.value, null);
+    assert.equal(draft.samples[0].method.raw, raw);
+    assert.deepEqual(draft.samples[0].method.evidence, evidence);
+    assert.deepEqual(validateDraft(draft, sources), []);
+    assert.match(validateDraft(parse({ status, value: 'invented' }), sources).join(' '), /缺失字段不能填写确定值/);
+  }
+  assert.equal(parse({}).samples[0].method.value, raw);
+});
+
 test('derives a phase element set without including oxygen or another phase', () => {
   assert.deepEqual(deriveMetalElements('NiFe₂O₄'), ['Fe', 'Ni']);
   assert.deepEqual(deriveMetalElements('Ni_{0.382}Fe_{2.618}O_4'), ['Fe', 'Ni']);

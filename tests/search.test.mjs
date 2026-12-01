@@ -60,6 +60,64 @@ async function fixture(t) {
   return { root, store, call };
 }
 
+test('formula search binds the exact reported target phase before pagination and returns original evidence', async t => {
+  const {store,call} = await fixture(t);
+  const phase = (id, formula, role='target_spinel') => ({local_id:id, role, identity:fact('spinel'), formula:fact(formula)});
+  const mixed = sample('A',{phases:[phase('phase','Co₂NiO₄'),phase('second','CoNi2O4'),phase('support','NiCo₂O₄','support')]});
+  const multiple = sample('B',{phases:[phase('phase','Ni2Co4O8')]});
+  const wrong = [
+    sample('wrong-ratio',{phases:[phase('phase','Ni2CoO4')]}),
+    sample('wrong-anion',{phases:[phase('phase','NiCo2S4')]}),
+    sample('symbolic',{phases:[phase('phase','NiₓCo₍₃₋ₓ₎O₄')]}),
+    sample('uncertain',{phases:[phase('phase','~NiCo2O4')]}),
+    sample('adduct',{phases:[phase('phase','NiO·Co2O3')]}),
+    sample('high-precision',{phases:[phase('phase','Ni1.0000001Co2O4')]}),
+    sample('support-only',{phases:[phase('phase','NiCo2O4','support'),phase('other','Ni2CoO4')]}),
+    sample('raw-conflict',{phases:[phase('phase','NiCo2O4/NiO')]}),
+  ];
+  wrong.at(-1).phases[0].formula.value='NiCo2O4';
+  const r=record('P-FORM',[mixed,multiple,...wrong],['Ni','Co']);
+  r.match_entries.push({...r.match_entries[0],phase_local_id:'second'});
+  r.sources[0].sha256='a'.repeat(64);
+  store.publish(r,store.getPaperState('P-FORM'));
+  const a=await call('search_spinel_experiments',{formula:'NiCo2O4',limit:1});
+  assert.equal(a.total,2); assert.equal(a.next_offset,1); assert.equal(a.results[0].sample_id,'A');
+  const hit=a.results[0], f=hit.target_phase;
+  assert.equal(f.phase_id,'phase'); assert.equal(f.formula,'Co₂NiO₄');
+  assert.deepEqual(f.other_phases.map(p=>p.role),['target_spinel','support']);
+  assert.deepEqual(f.source_pages,[{source_id:'src_1',page:1,kind:'body',path:'data/paper/fixture.pdf',record_sha256:r.sources[0].sha256}]);
+  const source=await call('get_preparation_evidence',{record_ref:hit.record_ref,sample_id:hit.sample_id,field_path:f.field_path});
+  assert.deepEqual(source.fields[0].fact.evidence,f.evidence);
+  const b=await call('search_spinel_experiments',{formula:'Co2NiO4',limit:1,offset:a.next_offset});
+  assert.equal(b.results[0].sample_id,'B'); assert.equal(b.has_more,false);
+  assert.equal(store.searchByElements(['Co','Ni']).total,11);
+  for(const expr of ['Ni1-xCo2O4','Ni0Co2O4','NiO·Co2O3','NiCo2O4 / CoO']) {
+    await assert.rejects(call('search_spinel_experiments',{formula:expr}),/固定的单相化学式/);
+  }
+});
+
+test('formula scope follows revision, possible flags, condition and whole-route counting through Pi', async t => {
+  const {store,call}=await fixture(t);
+  const exp = (id, formula) => sample(id,{phases:[{local_id:'phase',role:'target_spinel',identity:fact('spinel'),formula:fact(formula)}],
+    steps:[{local_id:'heat',operation:fact('annealing'),conditions:[{name:'temperature',fact:{...fact('350 °C'),value:350,unit:'°C'}}]}]});
+  const first=record('P-SCOPE',[exp('same','NiCo2O4'),exp('wrong','Ni2CoO4')],['Co','Ni']);
+  store.publish(first,store.getPaperState('P-SCOPE'));
+  const newer=record('P-SCOPE',[exp('same','Ni2CoO4'),exp('candidate','NiCo2O4')],['Co','Ni']);
+  newer.verification_status='uncertain';newer.revision=2;newer.verified_at='2026-10-02T00:00:00Z';
+  newer.candidate_match_entries=[newer.match_entries.pop()];store.publish(newer,store.getPaperState('P-SCOPE'));
+  const rows=await call('search_spinel_experiments',{formula:'NiCo₂O₄'});
+  assert.deepEqual(rows.results.map(r=>[r.sample_id,r.record_ref.revision,r.possible]),[['same',1,false],['candidate',2,true]]);
+  const exact = await call('search_spinel_experiments',{formula:'NiCo2O4',include_uncertain:false});
+  assert.equal(exact.total,1); assert.equal(exact.results[0].record_ref.version,'verified');
+  for(const [tool,input] of [['search_preparation_conditions',{temperature:{max:400}}],['search_route_constraints',{required_operations:['annealing']}]]) {
+    const page=await call(tool,{...input,formula:'NiCo2O4'});
+    assert.equal(page.total,2); assert.deepEqual(new Set(page.results.map(r=>r.sample_id)),new Set(['candidate','same']));
+    assert.ok(page.results.every(r=>r.matched_phases[0].phase_id==='phase'));
+    assert.equal(page.results.find(r=>r.sample_id==='candidate').possible,true);
+    assert.equal((await call(tool,{...input,formula:'NiCo2O4',include_uncertain:false})).total,1);
+  }
+});
+
 test('search totals cover every page and empty/out-of-range pages retain metadata', async t => {
   const { store } = await fixture(t);
   store.publish(record('P1', Array.from({ length: 23 }, (_, i) => sample(`s${String(i).padStart(2, '0')}`))), store.getPaperState('P1'));

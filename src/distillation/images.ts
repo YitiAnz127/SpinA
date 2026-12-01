@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { realpathSync as realpath } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { SourceDocument } from './schema.ts';
-import { sourceVersion, sourcePageDirectory } from './source-version.ts';
+import { assertSourceDigest, sourceVersion, sourcePageDirectory } from './source-version.ts';
 
 const renderLocks = new Map<string, Promise<void>>();
 const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -28,7 +28,8 @@ export async function renderSourcePages(root: string, source: SourceDocument, si
     }
     return;
   }
-  const pdf = resolve(root, source.path), version = await sourceVersion(root, pdf);
+  const pdf = resolve(root, source.path), version = await sourceVersion(root, pdf, signal);
+  if (source.sha256 && version.sha256 !== source.sha256) throw new Error(`读取期间来源已改变，请重新读取：${source.path}`);
   const directory = sourcePageDirectory(root, version);
   await mkdir(directory, { recursive: true });
   within(await realpath(root), await realpath(directory));
@@ -63,6 +64,7 @@ export async function renderSourcePages(root: string, source: SourceDocument, si
           child.once('error', error => { failure = error; });
           child.once('close', code => failure ? fail(failure) : code === 0 ? done() : fail(new Error(`PDF页面渲染失败（${code}）：${diagnostic}`)));
         });
+        await assertSourceDigest(root, pdf, version.sha256, signal);
         const files = await readdir(temp);
         for (let number = first; number <= last; number++) {
           const file = files.find(name => Number(/^page-(\d+)\.png$/.exec(name)?.[1]) === number);

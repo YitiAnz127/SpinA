@@ -85,13 +85,14 @@ export type Fact = Static<typeof FactSchema>;
 export type Draft = Static<typeof DraftSchema>;
 export type Verification = Static<typeof VerificationSchema>;
 export interface SourceDocument {
+  sha256?: string;
   id: string;
   path: string;
   kind: 'body' | 'si';
   pages: {
     number: number; text: string; image_path?: string;
     layout_text?: string; native_text?: string;
-    extraction_method?: 'pdfjs' | 'pdfplumber' | 'pypdf' | 'tesseract';
+    extraction_method?: 'pdfjs' | 'pdfplumber' | 'pypdf' | 'tesseract' | 'mineru';
     tables?: { bbox: number[]; rows: (string | null)[][] }[];
     warnings?: string[];
   }[];
@@ -296,7 +297,11 @@ function expandDraft(value: unknown): Draft {
     if (Array.isArray(entry)) return entry.map(expandFacts);
     if (!entry || typeof entry !== 'object') return entry;
     const object = entry as Record<string, unknown>;
-    if ('raw' in object) return { ...emptyFact(), value: object.raw, status: object.raw === null ? 'not_reported' : 'reported', ...object };
+    if ('raw' in object) {
+      const status = object.status ?? (object.raw === null ? 'not_reported' : 'reported');
+      const missing = status === 'not_reported' || status === 'source_missing';
+      return { ...emptyFact(), value: missing ? null : object.raw, status, ...object };
+    }
     return Object.fromEntries(Object.entries(object).map(([key, child]) => [key, expandFacts(child)]));
   };
   const draft = expandFacts(value) as Draft;

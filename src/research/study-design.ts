@@ -1,6 +1,7 @@
 import { preparationChain } from '../distillation/preparation.ts';
 import { checkContinuity, fingerprintDraft, type SampleFingerprint } from './specimen-identity.ts';
 import { preparationVariables, type Fact } from '../distillation/schema.ts';
+import { stepSynonyms } from '../distillation/synonyms.ts';
 import type { PublishedRecord, RecordReference } from '../distillation/store.ts';
 import type { Observation, ResearchStore, ScientificClaim } from './store.ts';
 
@@ -20,6 +21,11 @@ export interface ConditionField {
   comparable: boolean;
   sample_id: string;
   field_path: string;
+  /** Original reported operation that owns this condition, or its uniquely bound variable. */
+  operation?: string;
+  /** On a variable, the step condition reporting the same physical setting. */
+  equivalent_field_path?: string;
+  equivalent_key?: string;
 }
 
 export interface FieldDifference {
@@ -27,6 +33,16 @@ export interface FieldDifference {
   label: string;
   control: ConditionField;
   treatment: ConditionField;
+}
+
+/** The operation on the recorded step that owns a condition, including an inherited one. */
+export function reportedOperation(record: PublishedRecord, field: ConditionField): string | undefined {
+  if (!field.key.startsWith('condition:') && !field.equivalent_field_path) return undefined;
+  const path = field.equivalent_field_path ?? field.field_path;
+  const sample = record.draft.samples.find(s => s.local_id === field.sample_id);
+  const step = sample?.steps.find(s => path.startsWith(`samples.${field.sample_id}.steps.${s.local_id}.conditions.`));
+  if (step?.operation.status !== 'reported') return undefined;
+  return String(step.operation.raw ?? step.operation.value ?? '').trim() || undefined;
 }
 
 export interface UnresolvedField {
@@ -98,32 +114,77 @@ function field(key: string, label: string, fact: Fact, sampleId: string, fieldPa
   };
 }
 
+type OwnedFact = { name: string; fact: Fact; field: ConditionField; stepId?: string };
+const nameWords = (s: string) => normalizeValue(s).replace(/[_-]+/g, ' ');
+
+function sameSetting(variable: OwnedFact, condition: OwnedFact) {
+  if (!variable.field.comparable || !condition.field.comparable) return false;
+  const name = nameWords(variable.name), dimension = nameWords(condition.name);
+  if (name !== dimension && !name.endsWith(' ' + dimension)) return false;
+  // Keep unit case (e.g. mM vs mm), normalize number/unit spacing, and retain inequalities.
+  const spelling = (s: string) => s.normalize('NFKC').replace(/[−–]/g, '-').replace(/(?<=\d)\s+(?=[°\p{L}%µ])/gu, '').replace(/\s+/gu, ' ').trim();
+  if (spelling(variable.field.value) !== spelling(condition.field.value)) return false;
+  const a = variable.fact.unit?.normalize('NFKC'), b = condition.fact.unit?.normalize('NFKC');
+  if ((a && b && a !== b) || (!a && !b && /^[+\-\d.]+$/.test(variable.field.value))) return false;
+  const qualifier = name.slice(0, name.length - dimension.length).trim();
+  const generic = !qualifier || ['treatment', 'processing', 'process', 'synthesis', 'experimental', 'target'].includes(qualifier);
+  const operation = nameWords(condition.field.operation ?? '');
+  const verbs = stepSynonyms(qualifier);
+  const explicit = !!qualifier && !generic && (qualifier === nameWords(condition.stepId ?? '') ||
+    qualifier === operation || (verbs.length > 1 && !/followed by|\bthen\b|\bbefore\b|\bafter\b|随后|然后/u.test(operation) &&
+      verbs.some(alias => (' ' + operation.replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ').includes(' ' + nameWords(alias) + ' '))));
+  if (!generic && !explicit) return false;
+  if (explicit) return true;
+  return variable.fact.evidence.some(x => x.quote.trim() && condition.fact.evidence.some(y =>
+    x.source_id === y.source_id && x.page === y.page && x.quote.trim() === y.quote.trim() &&
+    (!x.location || !y.location || x.location === y.location)));
+}
+
 /** Build a comparable condition vector from a sample and its explicit shared ancestors. */
 export function conditionVector(record: PublishedRecord, sampleId: string): Map<string, ConditionField> {
   const chain = preparationChain(record.draft, sampleId);
   const fields = new Map<string, ConditionField>();
-  const add = (item: ConditionField) => { if (!fields.has(item.key)) fields.set(item.key, item); };
+  const occurrences = new Map<string, number>();
+  const next = (base: string, numbered = false) => {
+    const n = (occurrences.get(base) ?? 0) + 1;
+    occurrences.set(base, n);
+    return numbered || n > 1 ? base + '#' + n : base;
+  };
+  const add = (item: ConditionField) => { fields.set(item.key, item); return item; };
   for (const sample of chain) {
+    const variables: OwnedFact[] = [], conditions: OwnedFact[] = [];
     for (const variable of preparationVariables(sample)) {
-      add(field(`variable:${variable.name}`, `变量 ${variable.name}`, variable.fact, sample.local_id,
+      const item = add(field(next(`variable:${variable.name}`), `变量 ${variable.name}`, variable.fact, sample.local_id,
         `samples.${sample.local_id}.variables.${variable.name}`));
+      variables.push({ name: variable.name, fact: variable.fact, field: item });
     }
-    const seen = new Map<string, number>();
     for (const step of sample.steps) {
       for (const condition of step.conditions) {
-        const index = (seen.get(condition.name) ?? 0) + 1;
-        seen.set(condition.name, index);
-        add(field(`condition:${condition.name}#${index}`, `条件 ${condition.name}${index > 1 ? ` #${index}` : ''}`, condition.fact, sample.local_id,
+        const key = next(`condition:${condition.name}`, true);
+        const ordinal = key.slice(key.lastIndexOf('#'));
+        const item = add(field(key, `条件 ${condition.name}${ordinal === '#1' ? '' : ' ' + ordinal}`, condition.fact, sample.local_id,
           `samples.${sample.local_id}.steps.${step.local_id}.conditions.${condition.name}`));
+        if (step.operation.status === 'reported') {
+          const op = String(step.operation.raw ?? step.operation.value ?? '').trim();
+          if (op) item.operation = op;
+        }
+        conditions.push({ name: condition.name, fact: condition.fact, field: item, stepId: step.local_id });
       }
     }
+    for (const variable of variables) {
+      const candidates = conditions.filter(condition => sameSetting(variable, condition));
+      if (candidates.length !== 1) continue;
+      variable.field.equivalent_field_path = candidates[0].field.field_path;
+      variable.field.equivalent_key = candidates[0].field.key;
+      if (candidates[0].field.operation) variable.field.operation = candidates[0].field.operation;
+    }
     if (sample.method.status === 'reported' || sample.method.raw) {
-      add(field('method', '方法', sample.method, sample.local_id, `samples.${sample.local_id}.method`));
+      add(field(next('method'), '方法', sample.method, sample.local_id, `samples.${sample.local_id}.method`));
     }
     const materials = sample.materials.map(material => display(material.identity)).filter(Boolean).sort();
     if (materials.length) {
       add({
-        key: 'materials.set', label: '原料集合', value: materials.join('；'), status: 'reported', comparable: true,
+        key: next('materials.set'), label: '原料集合', value: materials.join('；'), status: 'reported', comparable: true,
         sample_id: sample.local_id, field_path: `samples.${sample.local_id}.materials`,
       });
     }
@@ -131,11 +192,38 @@ export function conditionVector(record: PublishedRecord, sampleId: string): Map<
   return fields;
 }
 
-function compareFields(control: Map<string, ConditionField>, treatment: Map<string, ConditionField>) {
+/** The public ordinal locates a field within one chain. Pair it across chains by owner and operation. */
+function alignedSlots(fields: Map<string, ConditionField>, chain: string[], other: string[]) {
+  const aligned = new Map<string, ConditionField>(), counts = new Map<string, number>();
+  const shared = new Set(other);
+  for (const f of fields.values()) {
+    if (shared.has(f.sample_id)) { aligned.set(JSON.stringify(['shared', f.field_path]), f); continue; }
+    const depth = chain.indexOf(f.sample_id);
+    const owner = depth === chain.length - 1 ? 'target' : chain.length === other.length ? 'layer:' + depth : 'unpaired:' + f.sample_id;
+    const name = f.key.replace(/#\d+$/, '');
+    const operation = f.key.startsWith('condition:') ? (f.operation ? normalizeValue(f.operation) : 'unreported:' + f.field_path) : '';
+    const slot = JSON.stringify([owner, name, operation]);
+    const n = (counts.get(slot) ?? 0) + 1;
+    counts.set(slot, n); aligned.set(slot + '#' + n, f);
+  }
+  return aligned;
+}
+
+function compareFields(control: Map<string, ConditionField>, treatment: Map<string, ConditionField>, controlChain: string[], treatmentChain: string[]) {
   const varied: FieldDifference[] = [], held: ConditionField[] = [], unreported: UnresolvedField[] = [], notAligned: UnresolvedField[] = [];
-  for (const key of new Set([...control.keys(), ...treatment.keys()])) {
-    const left = control.get(key) ?? null, right = treatment.get(key) ?? null;
+  const a = alignedSlots(control, controlChain, treatmentChain), b = alignedSlots(treatment, treatmentChain, controlChain);
+  const pairs = [...new Set([...a.keys(), ...b.keys()])].map(slot => ({ left: a.get(slot) ?? null, right: b.get(slot) ?? null }));
+  const pairedConditions = pairs.filter(p => p.left?.key.startsWith('condition:') && p.right?.key.startsWith('condition:'));
+  const pairedLeft = new Set(pairedConditions.map(p => p.left!.field_path)), pairedRight = new Set(pairedConditions.map(p => p.right!.field_path));
+  const compared = new Set<string>();
+  // Variables are visited before their conditions. A bound descriptive variable retains the
+  // physical field path & operation, and only the exact same fact pair is counted once.
+  for (const { left, right } of pairs) {
+    const key = (left ?? right)!.key;
     if (left && right) {
+      const facts = JSON.stringify([left.equivalent_field_path ?? left.field_path, right.equivalent_field_path ?? right.field_path]);
+      if (compared.has(facts)) continue;
+      compared.add(facts);
       if (left.comparable && right.comparable) {
         if (normalizeValue(left.value) === normalizeValue(right.value)) held.push(left);
         else varied.push({ key, label: left.label, control: left, treatment: right });
@@ -143,6 +231,7 @@ function compareFields(control: Map<string, ConditionField>, treatment: Map<stri
     } else {
       const present = left ?? right;
       if (!present) continue;
+      if (present.equivalent_field_path && (left ? pairedLeft : pairedRight).has(present.equivalent_field_path)) continue;
       if (!present.comparable) unreported.push({ key, label: present.label, reason: 'unreported', control: left, treatment: right });
       else notAligned.push({ key, label: present.label, reason: 'not_aligned', control: left, treatment: right });
     }
@@ -279,14 +368,15 @@ export function analyzeSampleSeries(record: PublishedRecord, version: RecordRefe
 
   const unresolved: string[] = [];
   // A series shares at least one node in its preparation chains (the control itself may be that node).
-  const chains = selected.map(sample => new Set(preparationChain(record.draft, sample.local_id).map(item => item.local_id)));
+  const chainIds = new Map(selected.map(sample => [sample.local_id, preparationChain(record.draft, sample.local_id).map(item => item.local_id)]));
+  const chains = [...chainIds.values()].map(ids => new Set(ids));
   const sharedAncestor = [...chains[0]].some(id => chains.every(chain => chain.has(id)));
   if (!sharedAncestor) unresolved.push('样品不共享同一显式父流程；系列关系按同论文目标相样品推断，需人工确认是否同批实验');
   unresolved.push('条件比较按文本归一化；不同单位的同一物理量不会被自动换算，可能被记为不同。');
   unresolved.push('空字段按“未报告”处理，不视为控制变量一致。');
 
   const contrasts: SeriesContrast[] = selected.filter(sample => sample.local_id !== control).map(sample => {
-    const compared = compareFields(controlVector, vectors.get(sample.local_id)!);
+    const compared = compareFields(controlVector, vectors.get(sample.local_id)!, chainIds.get(control)!, chainIds.get(sample.local_id)!);
     const observations = compareObservations(store, record.paper.paper_id, control, sample.local_id,
       { paper_id: record.paper.paper_id, version, revision: record.revision, verified_at: record.verified_at },
       fingerprintDraft(record.draft));

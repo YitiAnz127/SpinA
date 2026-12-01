@@ -5,6 +5,7 @@ import { preparationVariables, deriveMetalElements, type Draft, type Fact } from
 import { quantityOf, textContains } from './conditions.ts';
 import { lowerBound, parseQuantity, programHoldSeconds, upperBound, type NumericValue, type Quantity } from './numeric.ts';
 import { stepSynonyms } from './synonyms.ts';
+import { filterTargetPhases, prepareTargetFormula, TargetFormulaSchema, type TargetPhaseHit } from './phase-formula.ts';
 
 /**
  * Route-level condition constraints.
@@ -16,6 +17,7 @@ import { stepSynonyms } from './synonyms.ts';
 
 const operationList = Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { minItems: 1, maxItems: 8 });
 export const RouteConstraintQuerySchema = Type.Object({
+  formula: Type.Optional(TargetFormulaSchema),
   metal_elements: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Z][a-z]?$' }), { minItems: 1, maxItems: 12 })),
   match: Type.Optional(Type.Union([Type.Literal('exact'), Type.Literal('superset')])),
   include_uncertain: Type.Optional(Type.Boolean({ default: true, description: '默认 true：包含历史待核对版本及可能匹配。' })),
@@ -31,6 +33,7 @@ export const RouteConstraintQuerySchema = Type.Object({
 });
 
 export interface RouteConstraintQuery {
+  formula?: string;
   metal_elements?: string[];
   match?: 'exact' | 'superset';
   include_uncertain?: boolean;
@@ -68,6 +71,7 @@ export interface OperationResult {
 }
 
 export interface RouteAssessment {
+  matched_phases?: TargetPhaseHit[];
   paper: { paper_id: string; doi: string; title: string };
   record_ref: RecordReference;
   sample_id: string;
@@ -312,6 +316,7 @@ export function searchRouteConstraintsWith(store: ExperimentStore | null, query:
     if (list?.some(term => !term.trim())) throw new Error('操作名称不能为空');
   }
   const metals = [...new Set(query.metal_elements ?? [])].sort();
+  const targetFormula = prepareTargetFormula(query.formula, metals, query.match);
   if (query.metal_elements && (!metals.length || metals.some(element => deriveMetalElements(element)?.join('|') !== element))) throw new Error('请提供有效金属集合');
   if (query.match && !['exact', 'superset'].includes(query.match)) throw new Error('金属匹配方式无效');
 
@@ -326,19 +331,21 @@ export function searchRouteConstraintsWith(store: ExperimentStore | null, query:
         if (!sample.phases.some(phase => phase.role === 'target_spinel')) continue;
         const entries = [...record.match_entries, ...(include_uncertain ? record.candidate_match_entries ?? [] : [])]
           .filter(entry => entry.sample_local_id === sample.local_id);
-        const eligible = metals.length
+        const byMetal = metals.length
           ? entries.filter(entry => query.match === 'superset'
             ? entry.metal_elements.length > metals.length && metals.every(element => entry.metal_elements.includes(element))
             : entry.element_key === metals.join('|'))
           : entries;
-        if (metals.length && !eligible.length || !include_uncertain && !record.match_entries.some(entry => eligible.includes(entry))) continue;
+        const { entries: eligible, matched_phases } = filterTargetPhases(sample, byMetal, record.sources, targetFormula);
+        if ((metals.length || targetFormula) && !eligible.length || !include_uncertain && !record.match_entries.some(entry => eligible.includes(entry))) continue;
         scanned++;
         const assessment = assessRoute(record, version, sample, query);
-        if (metals.length) {
+        if (matched_phases) assessment.matched_phases = matched_phases;
+        if (metals.length || targetFormula) {
           assessment.possible = !eligible.some(entry => record.match_entries.includes(entry));
           if (assessment.possible) {
             if (assessment.overall === 'satisfied') assessment.overall = 'undetermined';
-            assessment.reasons.push('所选金属集合仅为可能匹配');
+            assessment.reasons.push(targetFormula ? '所选目标相只有待核对的匹配记录' : '所选金属集合仅为可能匹配');
           }
         }
         results.push(assessment);

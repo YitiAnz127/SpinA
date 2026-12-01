@@ -74,6 +74,48 @@ test('identical expectations and disjoint observables are not discriminating', (
   assert.match(disjoint.pairs[0].explanation, /现有信息不能区分/);
 });
 
+test('competing predictions need a common reference and explicitly incompatible outcomes', () => {
+  function compare(a, b) {
+    const hypotheses = [a, b].map((expected, index) => validateHypothesis(hypothesis({
+      hypothesis_id: `h${index}`, predicts: [{ observable: 'activity', expected }],
+    })));
+    return identifyDiscriminatingObservations(hypotheses).pairs[0];
+  }
+  assert.equal(compare('increases', 'higher').verdict, 'same_expectation');
+  assert.equal(compare('不变', 'no difference').verdict, 'same_expectation');
+  assert.equal(compare('higher for S1', 'lower for S1').verdict, 'discriminating');
+  assert.equal(compare('增加', '降低').verdict, 'discriminating');
+  assert.equal(compare('detected', '未检出').verdict, 'discriminating');
+  assert.equal(compare('positive', 'negative').verdict, 'discriminating');
+  for (const expectations of [
+    ['higher for S1', 'lower for S2'],
+    ['higher for Co', 'lower for CO'],
+    ['present', 'not detected'],
+    ['positive', 'decreases'],
+    ['higher if the trend persists', 'unchanged'],
+    ['no significant difference', 'increases'],
+    ['bimodal', 'multiple peaks'],
+    ['possibly higher', 'possibly lower'],
+  ]) {
+    const pair = compare(...expectations);
+    assert.equal(pair.verdict, 'unresolved_expectation');
+    assert.equal(pair.observables[0].discriminating, false);
+  }
+  const differentMaterials = ['Co peak area', 'CO peak area'].map((observable, i) => validateHypothesis(hypothesis({
+    hypothesis_id: String(i), predicts: [{ observable, expected: i ? 'higher' : 'lower' }],
+  })));
+  assert.equal(identifyDiscriminatingObservations(differentMaterials).pairs[0].verdict, 'no_shared_observable');
+});
+
+test('conflicting legacy entries for one observable require clarification', () => {
+  const a = validateHypothesis(hypothesis({ predicts: ['increases', 'decreases']
+    .map(expected => ({ observable: 'activity', expected })) }));
+  const b = validateHypothesis(hypothesis({ hypothesis_id: 'h2', predicts: [{ observable: 'activity', expected: 'increases' }] }));
+  const result = identifyDiscriminatingObservations([a, b]);
+  assert.equal(result.pairs[0].verdict, 'unresolved_expectation');
+  assert.equal(result.pairs[0].observables[0].discriminating, false);
+});
+
 test('hypotheses persist without entering paper records', async t => {
   const { store } = await fixture(t);
   const stored = ingestHypotheses(store, [hypothesis(), hypothesis({ hypothesis_id: 'h2', statement: '第二种解释' })]);

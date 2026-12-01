@@ -5,8 +5,10 @@ import { dirname, resolve, relative, sep, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PaperIdentity, Draft, Verification, SourceDocument, Fact, Evidence } from './schema.ts';
 import { deriveMetalElements, preparationVariables } from './schema.ts';
+import { matchTargetPhase, prepareTargetFormula, type TargetPhaseHit } from './phase-formula.ts';
 import { isExtractionIssue, isSourceLimitationIssue, issueText, missingInformation, sourceLimitations, sourceInformationMessages, type MissingInformation } from './missing-information.ts';
 import type { ErrorKind } from '../errors.ts';
+import { assertDatabaseWritePath, assertLocalPath } from '../local-path.ts';
 
 export interface PublishedRecord {
   schema_version: 1;
@@ -20,7 +22,7 @@ export interface PublishedRecord {
   repair_rounds?: number;
   /** Only the scope a human actually reviewed; absence means no human review happened. */
   human_review?: HumanReview;
-  sources: { id: string; path: string; kind: 'body' | 'si'; page_count: number; empty_text_pages: number[]; page_images?: { number: number; path: string }[]; page_extraction?: { number: number; method: string; table_count: number; warnings: string[] }[] }[];
+  sources: { id: string; path: string; kind: 'body' | 'si'; sha256?: string; page_count: number; empty_text_pages: number[]; page_images?: { number: number; path: string }[]; page_extraction?: { number: number; method: string; table_count: number; warnings: string[] }[] }[];
   draft: Draft;
   verification: Verification;
   match_entries: { sample_local_id: string; phase_local_id: string; metal_elements: string[]; element_key: string; material_state: string }[];
@@ -54,7 +56,7 @@ export interface ReviewAction {
 export interface RunState {
   run_id: string;
   paper_id: string;
-  status: 'running' | 'published' | 'published_uncertain' | 'needs_review' | 'skipped' | 'failed' | 'cancelled';
+  status: 'running' | 'checked' | 'published' | 'published_uncertain' | 'needs_review' | 'skipped' | 'failed' | 'cancelled';
   stage: string;
   started_at: string;
   updated_at: string;
@@ -76,6 +78,7 @@ export interface PaperState {
 }
 export interface ExperimentSearchOptions {
   includeUncertain?: boolean;
+  formula?: string;
   limit?: number;
   offset?: number;
   match?: 'exact' | 'superset';
@@ -89,6 +92,7 @@ interface ExperimentSearchResult {
   metal_elements: string[];
   certainty: 'verified' | 'uncertain';
   possible: boolean;
+  target_phase?: TargetPhaseHit;
   method_summary?: { text: string | null; status: Fact['status']; source_sample_id: string; note?: string };
   missing_information?: MissingInformation[];
   source_limitations?: MissingInformation[];
@@ -213,19 +217,14 @@ export class ExperimentStore {
   }
 
   static async open(root: string): Promise<ExperimentStore> {
-    root = await realpath(root);
-    const data = resolve(root, 'data');
-    await mkdir(data, { recursive: true });
-    assertWithin(root, realpath(data));
+    root = realpath(root);
     const directory = resolve(root, 'data/distillation');
-    await mkdir(directory, { recursive: true });
-    const actual = await realpath(directory);
-    assertWithin(root, actual);
-    await mkdir(resolve(actual, 'runs'), { recursive: true });
-    assertWithin(root, realpath(resolve(actual, 'runs')));
-    try { assertWithin(root, realpath(resolve(actual, 'spina.sqlite'))); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    return new ExperimentStore(root, resolve(actual, 'spina.sqlite'));
+    const database = resolve(directory, 'spina.sqlite');
+    const runs = resolve(directory, 'runs');
+    await assertDatabaseWritePath(root, database);
+    await assertLocalPath(root, runs, '任务目录');
+    await mkdir(runs, { recursive: true });
+    return new ExperimentStore(root, database);
   }
 
   static async openExisting(root: string): Promise<ExperimentStore | null> {
@@ -293,10 +292,11 @@ export class ExperimentStore {
 
   searchByElements(metals: string[], options: ExperimentSearchOptions = {}) {
     const { includeUncertain = true, limit = 20, offset = 0, match = 'exact' } = options;
-    const elements = [...new Set(metals)].sort();
+    const target = prepareTargetFormula(options.formula, metals, match);
+    const elements = [...new Set(metals.length ? metals : target?.metals ?? [])].sort();
     const key = elements.join('|');
     const invalid = elements.filter(element => deriveMetalElements(element)?.join('|') !== element);
-    if (!metals.length || invalid.length) throw new Error(`请提供有效的金属元素符号集合${invalid.length ? `：${invalid.join('、')} 不是金属元素符号` : ''}`);
+    if (!elements.length || invalid.length) throw new Error(`请提供有效的金属元素符号集合或固定 formula${invalid.length ? `：${invalid.join('、')} 不是金属元素符号` : ''}`);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('limit 必须为 1–100');
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset 必须为非负安全整数');
     if (match !== 'exact' && match !== 'superset') throw new Error('match 必须为 exact 或 superset');
@@ -320,9 +320,11 @@ export class ExperimentStore {
         const isExact = entry.element_key === key;
         const isRelated = entry.metal_elements.length > elements.length && elements.every(element => entry.metal_elements.includes(element));
         if ((!isExact && !isRelated) || seen.has(identity)) continue;
-        seen.add(identity);
         const scope = new Set<string>();
         let sample = record.draft.samples.find(sample => sample.local_id === entry.sample_local_id);
+        const phase = target && sample ? matchTargetPhase(sample, entry.phase_local_id, target, record.sources) : undefined;
+        if (target && !phase) continue;
+        seen.add(identity);
         let methodSummary: ExperimentSearchResult['method_summary'];
         while (sample && !scope.has(sample.local_id)) {
           scope.add(sample.local_id);
@@ -347,6 +349,7 @@ export class ExperimentStore {
           sample_id: entry.sample_local_id, phase_id: entry.phase_local_id,
           sample: record.draft.samples.find(sample => sample.local_id === entry.sample_local_id)?.name,
           metal_elements: entry.metal_elements, certainty: row.version, possible: entry.possible,
+          ...(phase ? { target_phase: phase } : {}),
           ...(methodSummary ? { method_summary: methodSummary } : {}),
           ...(gaps.length ? { missing_information: gaps } : {}),
           ...(limitations.length ? { source_limitations: limitations } : {}),
@@ -376,7 +379,7 @@ export class ExperimentStore {
     }
     return {
       ...(warnings.length ? { warnings } : {}),
-      metal_elements: elements, match, total: matches.length, offset, limit,
+      metal_elements: elements, ...(target ? { formula: target.text } : {}), match, total: matches.length, offset, limit,
       has_more: next < matches.length, next_offset: next < matches.length ? next : null, results,
       related: { total: related.length, uncertain: related.filter(row => row.certainty === 'uncertain').length,
         possible: related.filter(row => row.possible).length,
@@ -405,8 +408,8 @@ export class ExperimentStore {
   async saveArtifact(run: RunState, name: string, value: unknown): Promise<void> {
     if (!/^[a-f0-9-]{36}$/.test(run.run_id)) throw new Error('无效的运行 ID');
     if (!/^[a-z0-9_-]+\.json$/.test(name)) throw new Error('无效的运行产物名称');
-    assertWithin(this.root, realpath(this.runsDirectory));
     const directory = resolve(this.runsDirectory, run.run_id);
+    await assertLocalPath(this.root, directory, '任务产物目录');
     await mkdir(directory, { recursive: true });
     const actual = await realpath(directory);
     assertWithin(this.root, actual);
@@ -448,7 +451,7 @@ export class ExperimentStore {
       if (expected?.paper_id !== current.paper_id || current.verified !== expected.verified || current.uncertain !== expected.uncertain) throw new Error('该论文在审核期间已被更新，请重新读取后再发布');
       const previous = this.getPaper(record.paper.paper_id, record.verification_status === 'uncertain' ? 'uncertain' : 'verified');
       if (previous && record.revision <= previous.revision) throw new Error('审核发布必须递增修订号，拒绝覆盖或降级现有修订');
-      this.writeRecord(record);
+      this.writeRecord(record, actions[0].record_ref.version === 'uncertain');
       const insert = this.db.prepare(`INSERT INTO review_actions
         (action_id, paper_id, version, revision, reviewer, reviewed_at, action, field_path, issue_index, reason, before_json, after_json, evidence_json, record_ref_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -463,13 +466,13 @@ export class ExperimentStore {
     }
   }
 
-  private writeRecord(record: PublishedRecord): void {
+  private writeRecord(record: PublishedRecord, retireUncertain = true): void {
     if (record.verification_status === 'uncertain') {
       this.db.prepare('INSERT INTO uncertain_papers (paper_id, record_json) VALUES (?, ?) ON CONFLICT(paper_id) DO UPDATE SET record_json=excluded.record_json').run(record.paper.paper_id, JSON.stringify(record));
     } else {
       this.db.prepare('INSERT INTO papers (paper_id, doi, title, revision, verified_at, record_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(paper_id) DO UPDATE SET doi=excluded.doi, title=excluded.title, revision=excluded.revision, verified_at=excluded.verified_at, record_json=excluded.record_json')
         .run(record.paper.paper_id, record.paper.doi, record.paper.title, record.revision, record.verified_at, JSON.stringify(record));
-      this.db.prepare('DELETE FROM uncertain_papers WHERE paper_id = ?').run(record.paper.paper_id);
+      if (retireUncertain) this.db.prepare('DELETE FROM uncertain_papers WHERE paper_id = ?').run(record.paper.paper_id);
     }
   }
 
@@ -537,6 +540,7 @@ function assertWithin(root: string, path: string): void {
 export function sourceManifest(sources: SourceDocument[]): PublishedRecord['sources'] {
   return sources.map(source => ({
     id: source.id, path: source.path, kind: source.kind, page_count: source.pages.length,
+    ...(source.sha256 ? { sha256: source.sha256 } : {}),
     empty_text_pages: source.pages.filter(page => !page.text.trim()).map(page => page.number),
     ...(source.pages.some(page => page.image_path) ? { page_images: source.pages.filter(page => page.image_path).map(page => ({ number: page.number, path: page.image_path! })) } : {}),
     ...(source.pages.some(page => page.extraction_method) ? { page_extraction: source.pages.map(page => ({ number: page.number, method: page.extraction_method ?? 'pdfjs', table_count: page.tables?.length ?? 0, warnings: page.warnings ?? [] })) } : {}),

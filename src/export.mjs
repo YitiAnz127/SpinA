@@ -1,10 +1,12 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { ExperimentStore } from './distillation/store.ts';
 import { preparationChain } from './distillation/preparation.ts';
 import { missingInformation, sourceLimitations } from './distillation/missing-information.ts';
-import { parseFlags, printJson, truncate } from './cli-format.mjs';
+import { printJson, truncate } from './cli-format.mjs';
+import { writeExport } from './export-file.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workDatabase = resolve(root, 'data/distillation/spina.sqlite');
@@ -134,7 +136,11 @@ function toMarkdown(rows, meta) {
 }
 
 function toCsv(rows) {
-  const quote = value => `"${String(value ?? '').replaceAll('"', '""').replace(/\r?\n/g, ' ')}"`;
+  const quote = value => {
+    const text = String(value ?? '').replace(/[\r\n]+/g, ' ');
+    const literal = /^[\s\u0000-\u001f]*[=+\-@＝＋－＠]/u.test(text) ? `'${text}` : text;
+    return `"${literal.replaceAll('"', '""')}"`;
+  };
   const header = COLUMNS.map(([title]) => quote(title)).join(',');
   const body = rows.map(row => COLUMNS.map(([, read]) => {
     const value = read(row);
@@ -144,6 +150,7 @@ function toCsv(rows) {
   return [header, ...body].join('\n');
 }
 
+
 function toJson(rows, meta) {
   return JSON.stringify({ ...meta, samples: rows.map(row => ({ ...row, columns: Object.fromEntries(COLUMNS.map(([title, read]) => [title, read(row)])) })) }, null, 2);
 }
@@ -152,16 +159,18 @@ function parseSelection(values) {
   const samples = [];
   for (const spec of values.paper ?? []) {
     const parts = spec.split(':');
-    if (parts.length < 2) throw new Error(`--paper 需要 <论文ID>:<样品ID>，收到 ${spec}`);
+    if (parts.length < 2 || parts.length > 3 || parts.some(part => !part)) throw new Error('--paper 需要 <论文ID>:<样品ID>[:版本]');
     samples.push({ paper_id: parts[0], sample_id: parts[1], ...(parts[2] ? { version: parts[2] } : {}) });
   }
   return samples;
 }
 
 async function main() {
-  const { values } = parseFlags(process.argv.slice(2), {
-    booleans: ['help', 'stdout', 'json', 'force'], repeated: ['paper'],
-  });
+  const { values } = parseArgs({ options: {
+    help: { type: 'boolean' }, stdout: { type: 'boolean' }, json: { type: 'boolean' }, force: { type: 'boolean' },
+    paper: { type: 'string', multiple: true }, select: { type: 'string' }, conditions: { type: 'string' },
+    database: { type: 'string' }, format: { type: 'string' }, output: { type: 'string' },
+  } });
   if (values.help) { console.log(usage); return; }
   let conditions = values.conditions ?? '';
   let selections = parseSelection(values);
@@ -201,13 +210,7 @@ async function main() {
   if (values.json) { printJson({ ...meta, samples: rows }); return; }
   if (values.stdout) console.log(content);
   const output = resolve(root, values.output ?? `exports/spina-comparison-${stamp()}.${format}`);
-  const relativePath = relative(root, output);
-  if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith(`..${sep}`)) throw new Error('导出路径必须在项目内');
-  if (await stat(output).then(() => true).catch(() => false)) {
-    if (!values.force) throw new Error(`输出文件已存在，拒绝覆盖：${output}；换一个 --output 或加 --force`);
-  }
-  await mkdir(dirname(output), { recursive: true });
-  await writeFile(output, `${content}\n`);
+  await writeExport(root, output, `${content}\n`, database, Boolean(values.force));
   console.log(`已导出 ${rows.length} 个样品：${output}`);
   console.log(`格式 ${format}；条件：${conditions || '（未记录）'}`);
   console.log('每个样品绑定导出时的 record_ref；库更新后旧文件保持原样。');

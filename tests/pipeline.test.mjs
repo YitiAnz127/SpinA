@@ -7,6 +7,7 @@ import { runDistillation } from '../src/distillation/pipeline.ts';
 import { ExperimentStore, deliveryRecord } from '../src/distillation/store.ts';
 import { compactDraft, parseDraft, applyFocusedRepair } from '../src/distillation/schema.ts';
 import { VerificationAgent } from '../src/distillation/agents.ts';
+import { sourceVersion } from '../src/distillation/source-version.ts';
 
 const evidence = { source_id: 'src_1', page: 1, quote: 'Sample A is pure NiFe2O4 spinel.' };
 const fact = value => ({ raw: value, value, unit: null, status: value === null ? 'not_reported' : 'reported', evidence: value === null ? [] : [structuredClone(evidence)], note: '' });
@@ -51,6 +52,24 @@ test('an unresolved repairable issue continues after the first repair instead of
     }, { readSources: fakeReadSources });
     assert.equal(repairs, 2); assert.equal(result.status, 'published');
   } finally { await cleanup(root); }
+});
+
+test('publication refuses a source replaced during independent verification', async t => {
+  const root = await workspace();
+  t.after(() => cleanup(root));
+  const path = join(root, sources[0].path);
+  await writeFile(path, '%PDF-1.7 fixture source');
+  const { sha256 } = await sourceVersion(root, path);
+  const result = await runDistillation(root, { ...paper, sources: [{ path: sources[0].path }] }, async request => {
+    if (request.stage === 'distill') return JSON.stringify(draft());
+    await writeFile(path, '%PDF-1.7 newer fixture source');
+    return JSON.stringify(review());
+  }, { readSources: async () => [{ ...sources[0], sha256 }] });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error_kind, 'source');
+  const store = await ExperimentStore.openExisting(root);
+  try { assert.equal(store.getPaper(paper.paper_id), null); }
+  finally { store.close(); }
 });
 
 test('properly retained source limitations do not cause repeated model repair calls', async () => {
@@ -383,6 +402,26 @@ test('an uncertain update remains searchable alongside the last confirmed versio
   } finally {await cleanup(root);}
 });
 
+test('repeated distillation advances the revision beyond both coexisting publication versions', async () => {
+  const root = await workspace();
+  try {
+    const input = { ...paper, sources: [{ path:'data/paper/test.pdf' }] };
+    const run = verified => runDistillation(root,input,async request => JSON.stringify(request.stage === 'verify' ?
+      (verified ? review() : badReview()) : draft()),{readSources:fakeReadSources});
+    assert.equal((await run(true)).status,'published');
+    assert.equal((await run(false)).status,'published_uncertain');
+    assert.equal((await run(false)).status,'published_uncertain');
+    const db = await ExperimentStore.openExisting(root);
+    try {
+      assert.equal(db.getPaper(paper.paper_id,'verified').revision,1);
+      assert.equal(db.getPaper(paper.paper_id,'uncertain').revision,3);
+    } finally { db.close(); }
+    assert.equal((await run(true)).status,'published');
+    const latest=await ExperimentStore.openExisting(root);
+    try { assert.equal(latest.getPaper(paper.paper_id,'verified').revision,4); } finally { latest.close(); }
+  } finally { await cleanup(root); }
+});
+
 test('unconfirmed source identity cannot enter the uncertain searchable store', async () => {
   const root=await workspace();
   try {
@@ -539,10 +578,31 @@ test('explicit check-only mode stops after two calls without automatic repairs',
       calls.push(request.stage);
       if (request.stage === 'verify') { const r = review(); r.samples[0].has_confirmed_errors = true; return JSON.stringify(r); }
       return JSON.stringify(compactDraft(draft()));
-    }, { readSources: fakeReadSources, maxRepairs: 0 });
+    }, { readSources: fakeReadSources, checkOnly: true });
     assert.equal(result.status, 'needs_review');
     assert.deepEqual(calls, ['distill', 'verify']);
   } finally { await cleanup(root); }
+});
+
+test('a successful check-only verification preserves publication state and saves the review', async t => {
+  const root = await workspace();
+  t.after(() => cleanup(root));
+  const input = { ...paper, sources: [{ path: 'data/paper/test.pdf' }] };
+  const call = async request => JSON.stringify(request.stage === 'verify' ? review() : draft());
+  const options = { readSources: fakeReadSources };
+  const store = await ExperimentStore.open(root);
+  try {
+    for (const published of [false, true]) {
+      if (published) assert.equal((await runDistillation(root, input, call, options)).status, 'published');
+      const before = store.getPaperState(paper.paper_id);
+      const run = await runDistillation(root, input, call, { ...options, checkOnly: true });
+      assert.equal(run.status, 'checked');
+      assert.equal(store.getRun(run.run_id).status, 'checked');
+      assert.deepEqual(store.getPaperState(paper.paper_id), before);
+      const artifact = JSON.parse(await readFile(join(root, 'data/distillation/runs', run.run_id, 'verification_0.json'), 'utf8'));
+      assert.equal(artifact.source_identity, 'confirmed');
+    }
+  } finally { store.close(); }
 });
 
 test('a nonexistent evidence page prevents publication even when the reviewer would approve', async () => {

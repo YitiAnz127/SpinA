@@ -1,8 +1,10 @@
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { openWorkspaceResearch, readWorkspaceResearch } from './research/workspace-store.ts';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ExperimentStore } from './distillation/store.ts';
-import { ResearchStore, SPECIMEN_RELATION_TYPES } from './research/store.ts';
+import { ResearchStore, SPECIMEN_RELATION_TYPES, parseObservationUncertainty } from './research/store.ts';
+import { isInvestigationCommand, investigationCommand, investigationHelp } from './investigation-cli.mjs';
 import { CAPABILITIES, TASK_LABELS, TASK_TYPES, newId, nowIso, makeArtifact, planResearchTask } from './research/contracts.ts';
 import { resolveMaterialIdentity, relateMaterials } from './research/materials.ts';
 import { buildSpecimenLineage } from './research/specimens.ts';
@@ -20,7 +22,9 @@ import { table, printJson, truncate, parseFlags } from './cli-format.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workDatabase = resolve(root, 'data/distillation/spina.sqlite');
 
-const usage = `SpinA 研究分析层（F1–F6）
+const usage = `${investigationHelp}
+
+SpinA 研究分析层（F1–F6）
 
   npm run research -- plan --type series_analysis --question "..." [--paper P --sample S] [--json]
   npm run research -- identity --paper SPINA-0020 [--sample S] [--phase PH] [--version uncertain]
@@ -65,15 +69,7 @@ async function openKnowledge(database) {
 }
 
 async function openResearch(readOnly = false) {
-  const override = process.env.SPINA_RESEARCH_DB;
-  if (readOnly) {
-    const path = resolve(root, override ?? 'data/research/research.sqlite');
-    try { await access(path); }
-    catch (error) { if (error.code === 'ENOENT') return ResearchStore.inMemory(); throw error; }
-    return ResearchStore.openFile(path, true);
-  }
-  if (override) return ResearchStore.openFile(resolve(root, override), false);
-  return ResearchStore.open(root);
+  return readOnly ? await readWorkspaceResearch(root) ?? ResearchStore.inMemory() : openWorkspaceResearch(root);
 }
 
 function parseEntity(spec) {
@@ -190,13 +186,20 @@ function printComputation(spec, artifact) {
 }
 
 async function main() {
+  const [first, ...args] = process.argv.slice(2);
+  if (isInvestigationCommand(first)) return investigationCommand(first, args, { root, openResearch, openKnowledge });
   const { values, positional } = parseFlags(process.argv.slice(2), {
     booleans: ['json', 'help', 'noSave'],
+    strings: ['control', 'database', 'file', 'formula', 'map', 'metric', 'paper', 'phase', 'question', 'type', 'version'],
+    numbers: ['table'],
     repeated: ['entity', 'sample', 'claim'],
   });
   if (values.help) { console.log(usage); return; }
+  if (positional.length > 1) throw new Error('只能指定一个子命令');
   const command = positional[0];
   if (!command) { console.log(usage); return; }
+  if (!['capabilities', 'plan', 'ingest', 'structure', 'computation', 'hypotheses', 'observe', 'disagreement', 'identity', 'relate', 'lineage', 'continuity', 'series'].includes(command)) throw new Error(`未知子命令：${command}`);
+  if (values.table !== undefined && (!Number.isSafeInteger(values.table) || values.table < 0)) throw new Error('--table 需要非负整数');
   if (values.version && !['verified', 'uncertain'].includes(values.version)) throw new Error('--version 必须为 verified 或 uncertain');
   // --sample is repeatable for `series`; single-sample commands take the first value.
   const sampleArg = Array.isArray(values.sample) ? values.sample[0] : values.sample;
@@ -287,6 +290,7 @@ async function main() {
               observation_id: observation.observation_id ?? newId('obs'), paper_id: observation.paper_id,
               sample_id: observation.sample_id, metric: String(observation.metric), value: observation.value,
               unit: observation.unit ?? null, method: observation.method ?? null, context: observation.context ?? {},
+              uncertainty: parseObservationUncertainty(observation.uncertainty),
               evidence: observation.evidence ?? [], provenance: observation.provenance ?? 'source_reported',
               record_ref: sampleStamp.record_ref, sample_fingerprint: sampleStamp.fingerprint, created_at: nowIso(),
             };
@@ -361,7 +365,7 @@ async function main() {
       if (!sources.length) throw new Error('该记录没有来源文件，无法读取表格');
       let documents;
       try { documents = await readSources(root, sources, undefined, { allowSI: true }); }
-      catch (error) { throw new Error(`无法读取原件表格：${error instanceof Error ? error.message : String(error)}。请确认 data/paper 中的 PDF 仍在，并已配置 pdfplumber`); }
+      catch (error) { throw new Error(`无法读取原件表格：${error instanceof Error ? error.message : String(error)}。请确认本地 PDF 可读，并已配置表格解析。`); }
       let sampleMap = {};
       if (values.map) {
         try { sampleMap = JSON.parse(values.map); }
@@ -371,8 +375,10 @@ async function main() {
         metric: values.metric, samples: values.sample, table_index: values.table,
         sample_map: sampleMap, version: resolved.version,
       });
-      const saved = [];
-      if (!values.noSave) for (const candidate of extraction.candidates) { research.addObservation(toObservation(candidate)); saved.push(candidate.observation_id); }
+      const saved = values.noSave || !extraction.candidates.length ? [] : research.transaction(() => extraction.candidates.map(candidate => {
+        research.addObservation(toObservation(candidate));
+        return candidate.observation_id;
+      }));
       const sampleIds = [...new Set(extraction.candidates.map(candidate => candidate.sample_id))];
       const comparison = sampleIds.length >= 2 && !values.noSave
         ? analyzeSampleSeries(resolved.record, resolved.version, research, { samples: sampleIds })
@@ -382,7 +388,7 @@ async function main() {
       console.log(`扫描表格 ${extraction.tables_scanned} 个；候选观察 ${extraction.candidates.length} 条；写入 ${saved.length} 条`);
       if (extraction.candidates.length) {
         console.log(table(['样品', '表标签', '数值', '单位', '方法', '测量条件', '置信度'], extraction.candidates.map(candidate => [
-          candidate.sample_id, truncate(candidate.matched_label, 18), candidate.value, candidate.unit ?? '—',
+          candidate.sample_id, truncate(candidate.matched_label, 18), candidate.uncertainty?.raw ?? candidate.value, candidate.unit ?? '—',
           candidate.method ?? '—', Object.entries(candidate.context).map(([key, value]) => `${key}=${value}`).join('；') || '未记录',
           candidate.confidence,
         ])));
@@ -519,7 +525,6 @@ async function main() {
       printSeries(contrast, artifact);
       return;
     }
-    throw new Error(`未知子命令：${command}\n\n${usage}`);
   } finally {
     knowledge?.close();
     research.close();

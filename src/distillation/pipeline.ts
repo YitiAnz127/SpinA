@@ -4,10 +4,12 @@ import { ExperimentStore, sourceManifest, deliveryRecord, type PublishedRecord, 
 import { derivePhaseMetalElements, draftReviewNotes, validateDraft, validateEvidence } from './schema.ts';
 import type { Draft, DraftReviewNote, SourceDocument, Verification } from './schema.ts';
 import { isSourceLimitationIssue } from './missing-information.ts';
+import { assertSourceDigest } from './source-version.ts';
 import { classifyError, type ErrorKind } from '../errors.ts';
 
 export interface PipelineOptions {
   signal?: AbortSignal;
+  checkOnly?: boolean;
   maxRepairs?: number;
   initialRepairAttempts?: number;
   reviewFeedback?: string;
@@ -106,7 +108,7 @@ const candidateScore = (review: Verification, notes: DraftReviewNote[]) =>
   notes.filter(note => note.kind === 'derived').length * 10;
 
 export async function runDistillation(root: string, input: DistillInput, modelCall: ModelCall, options: PipelineOptions = {}): Promise<RunState> {
-  const maxRepairs = options.maxRepairs ?? 3;
+  const maxRepairs = options.checkOnly ? 0 : options.maxRepairs ?? 3;
   if (!Number.isInteger(maxRepairs) || maxRepairs < 0 || maxRepairs > 3) throw new Error('修正轮数必须为 0–3');
   const initialRepairAttempts = options.initialRepairAttempts ?? 0;
   if (!Number.isInteger(initialRepairAttempts) || initialRepairAttempts < 0 || initialRepairAttempts > maxRepairs) throw new Error('已执行修正轮数必须在 0 与修正上限之间');
@@ -141,7 +143,9 @@ export async function runDistillation(root: string, input: DistillInput, modelCa
   try {
     const expectedState = store.getPaperState(input.paper_id);
     const previous = store.getPaper(input.paper_id);
-    const seed = options.seedUncertain ? store.getUncertainPaper(input.paper_id) : null;
+    const priorUncertain = store.getUncertainPaper(input.paper_id);
+    const nextRevision = Math.max(previous?.revision ?? 0, priorUncertain?.revision ?? 0) + 1;
+    const seed = options.seedUncertain ? priorUncertain : null;
     if (options.seedUncertain && !seed) throw new Error('没有可继续定点修正的疑惑版本');
     const { paper, sources: sourceInputs } = await resolvePaper(root, {
       ...previous?.paper,
@@ -151,6 +155,12 @@ export async function runDistillation(root: string, input: DistillInput, modelCa
     if (previous && previous.paper.doi !== paper.doi) throw new Error('已有记录的 DOI 与本次任务不一致');
     const sources = await (options.readSources ?? readSources)(root, sourceInputs, options.signal, { renderImages: true });
     await store.saveArtifact(run, 'sources.json', { paper, sources: sourceManifest(sources) });
+    for (const original of seed?.sources ?? []) {
+      if (original.sha256 && !sources.some(source => source.id === original.id && source.path === original.path &&
+          source.kind === original.kind && source.sha256 === original.sha256)) {
+        throw new Error(`已有草稿的来源已改变，请按当前文件重新蒸馏：${original.path}`);
+      }
+    }
     const extractor = new DistillationAgent(call);
     const verifier = new VerificationAgent(request => call(options.reviewFeedback ? { ...request,
       input: JSON.stringify({ ...JSON.parse(request.input), previous_review_feedback: options.reviewFeedback }),
@@ -171,6 +181,11 @@ export async function runDistillation(root: string, input: DistillInput, modelCa
     const publish = async (candidate: CheckedCandidate, uncertain: boolean, extraReason?: string) => {
       options.signal?.throwIfAborted();
       publicationStarted = true;
+      for (const source of sources) if (source.sha256) await assertSourceDigest(root, source.path, source.sha256, options.signal);
+      if (options.checkOnly) {
+        return uncertain ? finish('needs_review', '核验仍有疑惑，请查看本次核验报告') :
+          finish('checked', `核验通过，已保存 ${candidate.draft.samples.length} 条样品的核验结果`);
+      }
       const uncertainties = uncertain ? [...new Set([
         ...candidate.review.issues.filter(issue => issue.resolution_status !== 'resolved' && !isSourceLimitationIssue(issue)).map(issue => `${issue.field_path}: ${issue.proposed_correction || issue.current_value}`),
         ...candidate.errors, ...(extraReason ? [extraReason] : []),
@@ -181,7 +196,7 @@ export async function runDistillation(root: string, input: DistillInput, modelCa
       const possibleMatches = matchingEntries(candidate.draft, candidate.review, true)
         .filter(entry => !matches.some(match => match.sample_local_id === entry.sample_local_id && match.phase_local_id === entry.phase_local_id));
       const record: PublishedRecord = {
-        schema_version: 1, paper, revision: (previous?.revision ?? 0) + 1,
+        schema_version: 1, paper, revision: nextRevision,
         verified_at: new Date().toISOString(), verified_by: options.modelLabel ?? 'configured-model',
         verification_status: uncertain ? 'uncertain' : 'verified', repair_rounds: repairAttempts,
         ...(options.distillationModelLabel ? { distilled_by: options.distillationModelLabel } : {}),

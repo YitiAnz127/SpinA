@@ -1,16 +1,21 @@
-import { cp, mkdir, readFile, readdir, rename, rm, lstat, stat, writeFile } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, lstat, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { ExperimentStore } from './distillation/store.ts';
+import { paperSourceDirectories } from './distillation/source-version.ts';
 import { ResearchStore } from './research/store.ts';
-import { table, printJson, parseFlags } from './cli-format.mjs';
+import { table, printJson } from './cli-format.mjs';
+import { assertLocalPath } from './local-path.ts';
+import { renameWithRetry } from './batch-io.mjs';
+import { captureMeasurements, checkMeasurements, checkRestoredMeasurements, digestOf as sha256,
+  measurementReferences, relocateMeasurements, restoredMeasurementPath } from './backup-measurements.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const workDatabase = resolve(root, 'data/distillation/spina.sqlite');
-
-const backupsRoot = resolve(root, 'backups');
+const installRoot = fileURLToPath(new URL('../', import.meta.url));
+let root = installRoot;
 
 const usage = `SpinA 数据备份与恢复
 
@@ -19,6 +24,7 @@ const usage = `SpinA 数据备份与恢复
   npm run backup -- --include-sources             完整工作包并复制记录引用的 PDF 原件
   npm run backup -- --output backups/my-backup    指定输出目录（必须不存在）
   npm run backup -- --database <path>             备份其他数据库（仍在项目内）
+  npm run backup -- --root <独立项目目录>         使用该项目的标准知识库与研究库，参数路径相对该目录
   npm run backup -- --verify backups/<name>       校验既有备份：摘要、计数、固定查询
   npm run backup -- --restore backups/<name> --to restore-check
                                                   恢复到独立空目录并立即校验
@@ -26,29 +32,38 @@ const usage = `SpinA 数据备份与恢复
 
 一致性：数据库使用 SQLite VACUUM INTO 生成快照，不复制正在写入的数据库文件。
 凭据与会话历史（.env、.runtime/sessions、.runtime/model-store.json）不进入任何备份包。
+完整包携带标准研究库中已登记且摘要匹配的实测原件，恢复到 data/research/measurements/ 后自动更新课题中的原件位置。
+操作者另外指定的历史回放库、本地全文检索缓存、远端 WeKnora 服务与未引用的仪器文件独立管理。
 备份先写入临时目录，成功后才改名；目标已存在时拒绝覆盖。`;
 
-const sha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex');
 const stamp = () => {
   const now = new Date();
   const pad = value => String(value).padStart(2, '0');
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 };
-const exists = async path => { try { await stat(path); return true; } catch { return false; } };
-async function assertInside(path, label) {
-  const rel = relative(root, path);
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) throw new Error(`${label}必须位于项目内：${path}`);
-  let current = path;
-  while (relative(root, current)) {
-    const info = await lstat(current).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (info?.isSymbolicLink()) throw new Error(`${label}不允许目录链接或符号链接`);
-    current = dirname(current);
-  }
-}
+const exists = async path => {
+  try { await lstat(path); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+};
+const assertInside = (path, label) => assertLocalPath(root, path, label);
 const safeParts = name => typeof name === 'string' && name.split('/').every(part =>
   part && !/[\\:\x00-\x1f]/.test(part) && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
-const paperPath = name => safeParts(name) && /^data\/paper\/.+\.pdf$/i.test(name);
+const paperPath = name => safeParts(name) && /\.pdf$/i.test(name) && paperSourceDirectories.some(directory => name.toLowerCase().startsWith(`${directory}/`));
 const sqlPath = path => `'${path.replaceAll("'", "''")}'`;
+
+async function batchStatePaths(directory) {
+  const files = ['queue.json', 'state.json', 'control.json'];
+  const jobs = join(directory, 'jobs');
+  if (!await exists(jobs)) return files;
+  await assertInside(jobs, '命名批处理目录');
+  const entries = await readdir(jobs, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(entry.name)) continue;
+    if (entry.isSymbolicLink()) throw new Error('命名批处理目录不允许链接');
+    if (entry.isDirectory()) files.push(...['queue.json', 'state.json', 'control.json'].map(name => `jobs/${entry.name}/${name}`));
+  }
+  return files;
+}
 
 async function directorySize(path) {
   let bytes = 0, files = 0;
@@ -73,7 +88,7 @@ async function listFiles(path, base = path) {
 
 async function configSummary() {
   const { SOL_POLICY } = await import('./model-policy.ts');
-  const manifest = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(await readFile(resolve(installRoot, 'package.json'), 'utf8'));
   return {
     tool: { name: manifest.name, version: manifest.version },
     node: process.versions.node,
@@ -111,7 +126,7 @@ async function referencedSources(database) {
 }
 
 async function createBackup(options) {
-  const database = resolve(root, options.database ?? workDatabase);
+  const database = resolve(root, options.database ?? 'data/distillation/spina.sqlite');
   await assertInside(database, '数据库');
   if (!await exists(database)) throw new Error(`数据库不存在：${database}；没有可备份的知识库`);
   const output = resolve(root, options.output ?? join('backups', `spina-${stamp()}`));
@@ -136,7 +151,7 @@ async function createBackup(options) {
     finally { store.close(); }
 
     const manifest = {
-      schema_version: 1,
+      schema_version: 2,
       kind: options.full || options.includeSources ? 'full' : 'light',
       created_at: new Date().toISOString(),
       source: { database, relative: relative(root, database).split(sep).join('/') },
@@ -145,7 +160,8 @@ async function createBackup(options) {
         sha256: await sha256(backupDatabase), digest, counts,
       },
       config: await configSummary(),
-      excluded: ['.env', '.runtime/sessions', '.runtime/model-store.json', 'node_modules'],
+      excluded: ['.env', '.runtime/sessions', '.runtime/model-store.json', 'node_modules', '操作者另行指定的回放库和原始回放表',
+        '本地全文页索引与远端 WeKnora 服务'],
       artifacts: { included: false },
       research: { included: false },
       sources: { included: false, files: 0 },
@@ -158,7 +174,8 @@ async function createBackup(options) {
       const research = await ResearchStore.openFile(target, true);
       let counts;
       try { counts = research.counts(); } finally { research.close(); }
-      manifest.research = { included: true, file: 'research.sqlite', bytes: (await stat(target)).size, sha256: await sha256(target), counts };
+      const measurements = await captureMeasurements(target, projectRoot, temporary);
+      manifest.research = { included: true, file: 'research.sqlite', bytes: (await stat(target)).size, sha256: await sha256(target), counts, measurements };
     }
 
     if (manifest.kind === 'full') {
@@ -176,12 +193,14 @@ async function createBackup(options) {
         }
       }
       const batchDirectory = join(dirname(database), 'batch');
-      for (const name of ['queue.json', 'state.json', 'control.json']) {
+      for (const name of await batchStatePaths(batchDirectory)) {
         const path = join(batchDirectory, name);
         if (!await exists(path)) continue;
         await assertInside(path, '批处理文件');
-        await cp(path, join(temporary, 'batch', name));
-        files.push({ path: `batch/${name}`, bytes: (await stat(join(temporary, 'batch', name))).size, sha256: await sha256(join(temporary, 'batch', name)) });
+        const backupFile = join(temporary, 'batch', name);
+        await mkdir(dirname(backupFile), { recursive: true });
+        await cp(path, backupFile);
+        files.push({ path: `batch/${name}`, bytes: (await stat(backupFile)).size, sha256: await sha256(backupFile) });
       }
       await writeFile(join(temporary, 'artifacts.json'), `${JSON.stringify({ schema_version: 1, files }, null, 2)}\n`);
       const size = await directorySize(join(temporary, 'runs')).catch(() => ({ bytes: 0, files: 0 }));
@@ -192,7 +211,7 @@ async function createBackup(options) {
       const sources = await referencedSources(backupDatabase);
       const copied = [];
       for (const source of sources) {
-        if (!paperPath(source)) throw new Error('来源必须是 data/paper 内的 PDF');
+        if (!paperPath(source)) throw new Error('来源必须位于允许的论文目录内，且为 PDF');
         const path = resolve(projectRoot, source);
         await assertInside(path, '原件');
         if (!await exists(path)) continue;
@@ -206,7 +225,7 @@ async function createBackup(options) {
     }
 
     await writeFile(join(temporary, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-    await rename(temporary, output);
+    await renameWithRetry(temporary, output);
     return { output, manifest };
   } catch (error) {
     await rm(temporary, { recursive: true, force: true });
@@ -219,33 +238,36 @@ async function verifyBackup(directory) {
   await assertInside(path, '备份目录');
   await assertInside(join(path, 'manifest.json'), '备份清单');
   const manifest = JSON.parse(await readFile(join(path, 'manifest.json'), 'utf8'));
+  if (![1, 2].includes(manifest.schema_version)) throw new Error('备份清单版本未受支持');
   if (manifest.database.file !== 'spina.sqlite' || (manifest.research?.included && manifest.research.file !== 'research.sqlite')) throw new Error('备份数据库文件名无效');
   const database = join(path, manifest.database.file);
   await assertInside(database, '备份数据库');
-  const problems = [];
+  const problems = [], warnings = [];
   if (!await exists(database)) problems.push('缺少数据库文件');
   else {
     const actualHash = await sha256(database);
-    if (actualHash !== manifest.database.sha256) problems.push(`数据库摘要不符：期望 ${manifest.database.sha256.slice(0, 12)}…，实际 ${actualHash.slice(0, 12)}…`);
-    const store = await ExperimentStore.openReadOnly(database);
-    try {
-      const digest = store.digest();
-      if (digest.sha256 !== manifest.database.digest.sha256) problems.push(`知识摘要不符：期望 ${manifest.database.digest.sha256.slice(0, 12)}…，实际 ${digest.sha256.slice(0, 12)}…`);
-      for (const key of ['papers', 'uncertain_papers', 'runs', 'review_actions']) {
-        if (digest.counts[key] !== manifest.database.counts[key]) problems.push(`${key} 计数不符：期望 ${manifest.database.counts[key]}，实际 ${digest.counts[key]}`);
-      }
-      if (digest.samples !== manifest.database.digest.samples) problems.push(`样品数不符：期望 ${manifest.database.digest.samples}，实际 ${digest.samples}`);
-      if (digest.match_entries !== manifest.database.digest.match_entries) problems.push(`匹配项数不符：期望 ${manifest.database.digest.match_entries}，实际 ${digest.match_entries}`);
-      const search = store.searchByElements(['Ni', 'Co'], { limit: 1 });
-      if (!Array.isArray(search.results)) problems.push('固定查询失败：金属检索返回结构异常');
-    } finally { store.close(); }
+    if (actualHash !== manifest.database.sha256) problems.push('数据库摘要不符');
+    else {
+      const store = await ExperimentStore.openReadOnly(database);
+      try {
+        const digest = store.digest();
+        if (digest.sha256 !== manifest.database.digest.sha256) problems.push('知识摘要不符');
+        for (const key of ['papers', 'uncertain_papers', 'runs', 'review_actions']) {
+          if (digest.counts[key] !== manifest.database.counts[key]) problems.push(`${key} 计数不符：期望 ${manifest.database.counts[key]}，实际 ${digest.counts[key]}`);
+        }
+        if (digest.samples !== manifest.database.digest.samples) problems.push(`样品数不符：期望 ${manifest.database.digest.samples}，实际 ${digest.samples}`);
+        if (digest.match_entries !== manifest.database.digest.match_entries) problems.push(`匹配项数不符：期望 ${manifest.database.digest.match_entries}，实际 ${digest.match_entries}`);
+        const search = store.searchByElements(['Ni', 'Co'], { limit: 1 });
+        if (!Array.isArray(search.results)) problems.push('固定查询失败：金属检索返回结构异常');
+      } finally { store.close(); }
+    }
   }
   if (manifest.research?.included) {
     const researchPath = join(path, manifest.research.file);
     await assertInside(researchPath, '研究库');
     if (!await exists(researchPath)) problems.push('缺少研究产物库');
+    else if (await sha256(researchPath) !== manifest.research.sha256) problems.push('研究产物库摘要不符');
     else {
-      if (await sha256(researchPath) !== manifest.research.sha256) problems.push('研究产物库摘要不符');
       try {
         const research = await ResearchStore.openFile(researchPath, true);
         try {
@@ -253,7 +275,12 @@ async function verifyBackup(directory) {
           for (const key of ['artifacts', 'specimen_relations', 'observations', 'claims', 'hypotheses']) {
             if (counts[key] !== manifest.research.counts[key]) problems.push(`研究产物 ${key} 计数不符：期望 ${manifest.research.counts[key]}，实际 ${counts[key]}`);
           }
+          if (counts.investigations !== (manifest.research.counts.investigations ?? 0)) problems.push('研究课题计数不符');
         } finally { research.close(); }
+        const refs = await measurementReferences(researchPath);
+        if (manifest.schema_version >= 2 || manifest.research.measurements)
+          problems.push(...await checkMeasurements(path, manifest.research.measurements, refs, assertInside));
+        else if (refs.length) warnings.push(`旧版备份含 ${refs.length} 个实测文件引用，仅保留登记时的原路径；原件须从原位置单独找回。`);
       } catch (error) { problems.push(`研究产物库无法读取：${error instanceof Error ? error.message : String(error)}`); }
     }
   }
@@ -285,7 +312,7 @@ async function verifyBackup(directory) {
       if (await sha256(absolute) !== file.sha256) problems.push(`原件摘要不符：${file.path}`);
     }
   }
-  return { directory: path, ok: problems.length === 0, problems, manifest, artifacts, sources };
+  return { directory: path, ok: problems.length === 0, problems, warnings, manifest, artifacts, sources };
 }
 
 async function restoreBackup(directory, target, options) {
@@ -293,38 +320,56 @@ async function restoreBackup(directory, target, options) {
   if (!verification.ok) throw new Error(`备份本身未通过校验，拒绝恢复：${verification.problems.join('；')}`);
   const destination = resolve(root, target);
   await assertInside(destination, '恢复目录');
+  if (!relative(root, destination)) throw new Error('恢复目标必须是项目内的独立目录');
+  if (await exists(destination)) return restoreInto(verification, destination, options);
+  await mkdir(dirname(destination), { recursive: true });
+  const staged = await mkdtemp(`${destination}.tmp-`);
+  try {
+    const restored = await restoreInto(verification, staged, { force: false, finalDestination: destination });
+    if (!restored.ok) throw new Error(`恢复校验失败：${restored.problems.join('；')}`);
+    if (await exists(destination)) throw new Error('恢复期间目标目录已创建，请选择另一个目录');
+    await renameWithRetry(staged, destination);
+    return { ...restored, destination, database: join(destination, 'data/distillation/spina.sqlite') };
+  } finally { await rm(staged, { recursive: true, force: true }); }
+}
+
+async function restoreInto(verification, destination, options) {
   const databaseTarget = join(destination, 'data/distillation/spina.sqlite');
+  const researchTarget = verification.manifest.research?.included ? join(destination, 'data/research/research.sqlite') : null;
+  const finalDestination = options.finalDestination ?? destination;
+  const measurements = verification.manifest.research?.measurements?.files ?? [];
+  for (const database of [databaseTarget, ...(researchTarget ? [researchTarget] : [])]) {
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = `${database}${suffix}`;
+      await assertInside(sidecar, '恢复目标');
+      if (await exists(sidecar)) throw new Error('恢复目标存在 SQLite 日志文件，请关闭数据库后改用独立空目录恢复');
+    }
+  }
   if (await exists(databaseTarget) && !options.force) throw new Error(`恢复目录已有工作库，拒绝覆盖：${databaseTarget}；确认要覆盖请加 --force`);
-  const targets = [databaseTarget,
-    ...(verification.artifacts?.files ?? []).map(file => join(destination, 'data/distillation', file.path)),
-    ...(verification.sources?.files ?? []).map(file => join(destination, file.source)),
-    ...(verification.manifest.research?.included ? [join(destination, 'data/research/research.sqlite')] : [])];
-  for (const path of targets) {
+  const items = [
+    ...(verification.artifacts?.files ?? []).map(file => ({ file, target: join(destination, 'data/distillation', file.path) })),
+    ...(verification.sources?.files ?? []).map(file => ({ file, target: join(destination, file.source) })),
+    ...measurements.map(file => ({ file, target: restoredMeasurementPath(destination, file) })),
+    ...(researchTarget ? [{ file: { path: verification.manifest.research.file, sha256: verification.manifest.research.sha256 }, target: researchTarget }] : []),
+    { file: { path: verification.manifest.database.file, sha256: verification.manifest.database.sha256 }, target: databaseTarget },
+  ];
+  for (const { target: path } of items) {
     await assertInside(path, '恢复目标');
     if (!options.force && await exists(path)) throw new Error(`恢复目标已存在，拒绝覆盖：${path}`);
   }
-  await mkdir(dirname(databaseTarget), { recursive: true });
-  await cp(join(verification.directory, verification.manifest.database.file), databaseTarget);
-  if (verification.artifacts) {
-    for (const file of verification.artifacts.files ?? []) {
-      const source = join(verification.directory, file.path);
-      const targetPath = join(destination, 'data/distillation', file.path);
-      await mkdir(dirname(targetPath), { recursive: true });
-      await cp(source, targetPath);
-    }
-  }
-  if (verification.manifest.research?.included) {
-    const target = join(destination, 'data/research', verification.manifest.research.file);
+  for (const { file, target } of items) {
+    const source = join(verification.directory, file.path);
+    await assertInside(source, '备份文件');
     await mkdir(dirname(target), { recursive: true });
-    await cp(join(verification.directory, verification.manifest.research.file), target);
-  }
-  if (verification.sources) {
-    for (const file of verification.sources.files ?? []) {
-      const source = join(verification.directory, file.path);
-      const targetPath = join(destination, file.source);
-      await mkdir(dirname(targetPath), { recursive: true });
-      await cp(source, targetPath);
-    }
+    await assertInside(target, '恢复目标');
+    const staged = `${target}.${randomUUID()}.tmp`;
+    try {
+      await copyFile(source, staged, constants.COPYFILE_EXCL);
+      if (await sha256(staged) !== file.sha256) throw new Error('恢复期间备份文件已改变');
+      if (target === researchTarget) await relocateMeasurements(staged, finalDestination, measurements);
+      if (options.force) await renameWithRetry(staged, target);
+      else await copyFile(staged, target, constants.COPYFILE_EXCL);
+    } finally { await rm(staged, { force: true }); }
   }
   const store = await ExperimentStore.openReadOnly(databaseTarget);
   let digest;
@@ -339,14 +384,17 @@ async function restoreBackup(directory, target, options) {
         for (const key of ['artifacts', 'specimen_relations', 'observations', 'claims', 'hypotheses']) {
           if (counts[key] !== verification.manifest.research.counts[key]) problems.push(`恢复后的研究产物 ${key} 计数不一致`);
         }
+        if (counts.investigations !== (verification.manifest.research.counts.investigations ?? 0)) problems.push('恢复后的研究课题计数不一致');
       } finally { research.close(); }
+      if (verification.manifest.research.measurements)
+        problems.push(...await checkRestoredMeasurements(researchPath, destination, finalDestination, measurements));
     } catch { problems.push('恢复后的研究产物库无法读取'); }
   }
   if (digest.sha256 !== verification.manifest.database.digest.sha256) problems.push('恢复后的知识摘要与备份不一致');
   for (const key of ['papers', 'uncertain_papers', 'runs', 'review_actions']) {
     if (digest.counts[key] !== verification.manifest.database.counts[key]) problems.push(`${key} 计数不一致`);
   }
-  return { destination, database: databaseTarget, digest, ok: problems.length === 0, problems };
+  return { destination, database: databaseTarget, digest, ok: problems.length === 0, problems, warnings: verification.warnings };
 }
 
 function printBackup(result) {
@@ -358,6 +406,7 @@ function printBackup(result) {
   console.log(`数据库摘要：${manifest.database.sha256}`);
   if (manifest.artifacts.included) console.log(`任务产物：${manifest.artifacts.runs_files} 个文件，${(manifest.artifacts.bytes / 1048576).toFixed(2)} MB`);
   if (manifest.research?.included) console.log(`研究产物：${manifest.research.counts.artifacts} 个分析产物、${manifest.research.counts.claims} 条论断、${manifest.research.counts.observations} 条观察`);
+  if (manifest.research?.measurements) console.log(`实测原件：${manifest.research.measurements.reference_count} 个登记引用、${manifest.research.measurements.files.length} 份文件`);
   if (manifest.sources.included) console.log(`原件：${manifest.sources.files}/${manifest.sources.referenced} 个已复制`);
   console.log(`未包含：${manifest.excluded.join('、')}`);
   console.log(`\n校验：npm run backup -- --verify ${relative(root, result.output)}`);
@@ -370,12 +419,13 @@ function printVerify(result) {
   console.log(`论文 确认 ${manifest.database.counts.papers} / 待核对 ${manifest.database.counts.uncertain_papers}；任务 ${manifest.database.counts.runs}；审核记录 ${manifest.database.counts.review_actions}`);
   if (manifest.research?.included) console.log(`研究产物：${manifest.research.counts.artifacts} 个分析产物、${manifest.research.counts.claims} 条论断`);
   for (const problem of result.problems) console.log(`  · ${problem}`);
+  for (const warning of result.warnings) console.log(`  · ${warning}`);
   if (!result.ok) process.exitCode = 1;
 }
 
 async function drill(options) {
-  const database = resolve(root, options.database ?? workDatabase);
-  const output = options.output ? resolve(root, options.output) : resolve(backupsRoot, `drill-${stamp()}-${randomUUID().slice(0, 6)}`);
+  const database = resolve(root, options.database ?? 'data/distillation/spina.sqlite');
+  const output = options.output ? resolve(root, options.output) : resolve(root, 'backups', `drill-${stamp()}-${randomUUID().slice(0, 6)}`);
   const restoreTarget = resolve(root, `.runtime/restore-drill-${randomUUID().slice(0, 8)}`);
   console.log('恢复演练：备份 → 校验 → 恢复到独立目录 → 再校验');
   try {
@@ -398,15 +448,26 @@ async function drill(options) {
 }
 
 async function main() {
-  const { values } = parseFlags(process.argv.slice(2), {
-    booleans: ['json', 'help', 'full', 'includeSources', 'force', 'drill'],
-  });
+  const { values: parsed } = parseArgs({ options: {
+    json: { type: 'boolean' }, help: { type: 'boolean' }, full: { type: 'boolean' }, 'include-sources': { type: 'boolean' },
+    force: { type: 'boolean' }, drill: { type: 'boolean' }, verify: { type: 'string' }, restore: { type: 'string' },
+    to: { type: 'string' }, output: { type: 'string' }, database: { type: 'string' }, root: { type: 'string' },
+  } });
+  const values = { ...parsed, includeSources: parsed['include-sources'] };
   if (values.help) { console.log(usage); return; }
+  if (values.root) {
+    const selected = resolve(installRoot, values.root);
+    await assertLocalPath(installRoot, selected, '项目目录');
+    if (!(await stat(selected)).isDirectory()) throw new Error('--root 必须指向项目目录');
+    root = selected;
+  }
+  if ([values.drill, values.verify !== undefined, values.restore !== undefined].filter(Boolean).length > 1) throw new Error('--drill、--verify 和 --restore 只能选一个');
   if (values.drill) { await drill(values); return; }
   if (values.verify) {
     const result = await verifyBackup(values.verify);
     if (values.json) printJson(result);
     else printVerify(result);
+    if (!result.ok) process.exitCode = 1;
     return;
   }
   if (values.restore) {
@@ -418,9 +479,10 @@ async function main() {
       console.log(`工作库：${relative(root, result.database)}`);
       console.log(`论文 确认 ${result.digest.counts.papers} / 待核对 ${result.digest.counts.uncertain_papers}；任务 ${result.digest.counts.runs}；审核记录 ${result.digest.counts.review_actions}`);
       for (const problem of result.problems) console.log(`  · ${problem}`);
-      console.log('\n把该目录下的 data/distillation/spina.sqlite 放回项目即可继续使用；原件路径按记录中的相对路径解析。');
-      if (!result.ok) process.exitCode = 1;
+      for (const warning of result.warnings) console.log(`  · ${warning}`);
+      console.log('\n制备知识、研究数据和关联文件已恢复到该目录的 data/ 下。');
     }
+    if (!result.ok) process.exitCode = 1;
     return;
   }
   const result = await createBackup({ ...values, full: Boolean(values.full), includeSources: Boolean(values.includeSources) });

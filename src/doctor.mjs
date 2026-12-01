@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { ExperimentStore } from './distillation/store.ts';
 import { searchPreparationConditionsWith } from './distillation/conditions.ts';
 import { table, printJson, truncate, parseFlags } from './cli-format.mjs';
+import { weknoraConfig } from './literature/weknora.ts';
+import { localIndexCoverage } from './literature/local-index.ts';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -65,13 +67,13 @@ async function checkPdf() {
   } else notes.push('未找到 Python；将退回 PDF.js 纯文字层，没有表格与 OCR');
 
   let pdftoppm = null;
-  for (const candidate of [process.env.SPINA_PDFTOPPM_PATH, 'pdftoppm'].filter(Boolean)) {
+  for (const candidate of [process.env.SPINA_PDFTOPPM_PATH, configured.pdftoppm, 'pdftoppm'].filter(Boolean)) {
     try { await exec(candidate, ['-v'], { windowsHide: true, timeout: 10000 }); pdftoppm = candidate; break; } catch { /* try next */ }
   }
   if (!pdftoppm) notes.push('未找到 pdftoppm；普通文本页没有原页图，只有 OCR 页保留图像');
 
-  const langPath = process.env.SPINA_OCR_LANG_PATH ?? resolve(root, '.runtime/tessdata');
-  const languages = (process.env.SPINA_OCR_LANGUAGES ?? 'eng+chi_sim').split('+').filter(Boolean);
+  const langPath = resolve(root, process.env.SPINA_OCR_LANG_PATH ?? configured.ocr_lang_path ?? '.runtime/tessdata');
+  const languages = (process.env.SPINA_OCR_LANGUAGES ?? configured.ocr_languages ?? 'eng+chi_sim').split('+').filter(Boolean);
   const missingLanguages = [];
   for (const language of languages) if (!await exists(resolve(langPath, `${language}.traineddata`))) missingLanguages.push(language);
   if (missingLanguages.length) notes.push(`缺少 OCR 语言包：${missingLanguages.join('、')}（运行 npm run setup:pdf 下载）`);
@@ -165,8 +167,9 @@ async function checkOnline() {
 }
 
 async function main() {
-  const { values } = parseFlags(process.argv.slice(2), { booleans: ['json', 'help', 'online'] });
+  const { values, positional } = parseFlags(process.argv.slice(2), { booleans: ['json', 'help', 'online'], strings: ['scenario'] });
   if (values.help) { console.log(usage); return; }
+  if (positional.length) throw new Error('doctor 只接受命名选项');
   const scenario = values.scenario ?? 'browse';
   if (!SCENARIOS.includes(scenario)) throw new Error(`--scenario 必须为 ${SCENARIOS.join('、')}`);
   const needsModels = scenario !== 'browse';
@@ -203,15 +206,15 @@ async function main() {
 
   let researchState = { exists: false };
   try {
-    const { ResearchStore } = await import('./research/store.ts');
-    const research = await ResearchStore.openExisting(root);
+    const { readWorkspaceResearch } = await import('./research/workspace-store.ts');
+    const research = await readWorkspaceResearch(root);
     if (research) {
-      try { researchState = { exists: true, readable: true, counts: research.counts() }; }
+      try { researchState = { exists: true, readable: true, path: research.databasePath, counts: research.counts() }; }
       finally { research.close(); }
     }
   } catch (error) { researchState = { exists: true, readable: false, error: error instanceof Error ? error.message : String(error) }; }
   add('研究产物库', researchState.readable !== false, researchState.readable
-    ? `data/research/research.sqlite（产物 ${researchState.counts.artifacts} / 观察 ${researchState.counts.observations} / 论断 ${researchState.counts.claims} / 假设 ${researchState.counts.hypotheses}）`
+    ? `${researchState.path}（课题 ${researchState.counts.investigations} / 产物 ${researchState.counts.artifacts} / 观察 ${researchState.counts.observations} / 论断 ${researchState.counts.claims} / 假设 ${researchState.counts.hypotheses}）`
     : researchState.exists ? `无法读取：${researchState.error}` : '尚未创建；首次研究分析时自动创建，不影响制备检索', { required: false });
 
   const queries = await checkQueries(databases);
@@ -224,13 +227,34 @@ async function main() {
     ? `Python ${pdf.version}；${pdf.dependencies.join('，')}${pdf.pdftoppm ? '；pdftoppm 可用' : '；无 pdftoppm'}`
     : pdf.python ? `Python ${pdf.version}，但提取依赖不完整` : '未找到 Python', { required: false, notes: pdf.notes });
 
+  const mineruPython = process.env.SPINA_MINERU_PYTHON?.trim();
+  if (mineruPython) {
+    let version;
+    try {
+      const { stdout } = await exec(resolve(root, mineruPython), ['-c', 'from importlib.metadata import version; print(version("mineru"))'], { windowsHide: true, timeout: 15000 });
+      version = stdout.trim();
+    } catch { /* A configured interpreter may be missing its MinerU installation. */ }
+    add('MinerU', Boolean(version?.startsWith('4.')), version ? `MinerU ${version}；${process.env.SPINA_MINERU_TIER ?? 'basic'}`
+      : '指定的 Python 不可用或未安装 MinerU', { required: true, scenarios: ['distill', 'all'] });
+  }
+  try {
+    if (weknoraConfig()) add('WeKnora 全文检索', true, '已配置服务地址、知识库和检索密钥', { required: false });
+  } catch (error) {
+    add('WeKnora 全文检索', false, error instanceof Error ? error.message : String(error), { required: false });
+  }
+  try {
+    const index = await localIndexCoverage(root);
+    add('本地全文索引', index.index_available, index.index_available ? `${index.sources} 份原件、${index.pages} 页已建立索引`
+      : '可用 literature index --backend local 导入选定的原件', { required: false });
+  } catch (error) { add('本地全文索引', false, error instanceof Error ? error.message : String(error), { required: false }); }
+
   const models = await checkModels(scenario);
   if (needsModels) {
     add('对话模型认证', Boolean(models.chat?.available), models.chat?.available
       ? `可用 ${models.chat.available} 个（如 ${models.chat.examples.join('、')}）`
       : '没有可用对话模型', { required: true, scenarios: ['ask', 'distill', 'all'] });
     add('核验模型认证', Boolean(models.verifier?.configured), models.verifier?.configured
-      ? models.verifier.model : `${models.verifier?.model ?? 'openai-codex/gpt-6.1-sol'} 未配置`, { required: true, scenarios: ['ask', 'distill', 'all'] });
+      ? models.verifier.model : `${models.verifier?.model ?? 'openai-codex/gpt-6.1-sol'} 未配置`, { required: true, scenarios: ['distill', 'all'] });
     add('蒸馏密钥', Boolean(models.deepseek?.configured), models.deepseek?.configured
       ? `${models.deepseek.model} / 蒸馏 ${models.deepseek.effort} / 修正 ${models.deepseek.repair_effort}`
       : '未配置 DeepSeek API Key', { required: true, scenarios: ['distill', 'all'] });

@@ -58,6 +58,7 @@ export interface ObservableComparison {
   expected_a: string | null;
   expected_b: string | null;
   discriminating: boolean;
+  relation: 'opposed' | 'equivalent' | 'unresolved' | 'not_shared';
 }
 
 export interface HypothesisPair {
@@ -65,7 +66,7 @@ export interface HypothesisPair {
   b: string;
   observables: ObservableComparison[];
   discriminating: string[];
-  verdict: 'discriminating' | 'same_expectation' | 'no_shared_observable';
+  verdict: 'discriminating' | 'same_expectation' | 'no_shared_observable' | 'unresolved_expectation';
   explanation: string;
 }
 
@@ -76,29 +77,74 @@ export interface DiscriminationResult {
   provenance: 'derived_analysis';
 }
 
-const key = (value: string) => clean(value).toLowerCase();
+// Preserve case in chemical and sample identifiers (CO vs Co) and unit symbols (mV).
+export const observableKey = (value: string) => clean(value).replace(/[A-Za-z][A-Za-z0-9]*/g, token =>
+  /^(?:[A-Z][a-z]?\d*)+$/.test(token) || /[a-z][A-Z]|\d/.test(token) ? token : token.toLowerCase());
 
-/** Two explanations are only distinguishable where they predict different outcomes for the same observable. */
+const outcomeVocabulary = [
+  ['change', 'up', /^(?:increase[sd]?|higher|larger|rises?|上升|增加|升高|提高|更高)$/],
+  ['change', 'down', /^(?:decrease[sd]?|lower|smaller|falls?|下降|减少|降低|更低)$/],
+  ['change', 'flat', /^(?:no (?:change|difference)|unchanged|same|不变|无变化|无差异|相同)$/],
+  ['sign', 'positive', /^(?:positive|正值)$/], ['sign', 'negative', /^(?:negative|负值)$/],
+  ['presence', 'present', /^(?:present|exists|存在)$/], ['presence', 'absent', /^(?:absent|不存在)$/],
+  ['detection', 'detected', /^(?:detected|检出)$/], ['detection', 'undetected', /^(?:undetected|not detected|未检出)$/],
+] as const;
+
+export function categoricalOutcome(value: string) {
+  const scoped = /^(.+?)\s+(?:for|in)\s+(?:the\s+)?([\p{L}\d_.-]+(?: (?:sample|group|phase))?)$/iu.exec(value);
+  const phrase = (scoped?.[1] ?? value).toLowerCase();
+  const match = outcomeVocabulary.find(([, , pattern]) => pattern.test(phrase));
+  return match ? { axis: match[0], outcome: match[1], scope: scoped?.[2] ?? '' } : null;
+}
+
+function predictionsByObservable(hypothesis: Hypothesis) {
+  const groups = new Map<string, { observable: string; expected: Set<string> }>();
+  for (const prediction of hypothesis.predicts) {
+    const name = observableKey(prediction.observable);
+    const group = groups.get(name) ?? { observable: prediction.observable, expected: new Set<string>() };
+    group.expected.add(clean(prediction.expected));
+    groups.set(name, group);
+  }
+  return groups;
+}
+
+function compareExpected(a: string[], b: string[]): ObservableComparison['relation'] {
+  if (!a.length || !b.length) return 'not_shared';
+  if (a.length !== 1 || b.length !== 1) return 'unresolved';
+  if (a[0] === b[0]) return 'equivalent';
+  const left = categoricalOutcome(a[0]), right = categoricalOutcome(b[0]);
+  if (!left || !right || left.axis !== right.axis) return 'unresolved';
+  // An unqualified "no difference" covers the two groups of the shared observable.
+  // For direction against direction, both predictions must name the same reference.
+  if (left.scope !== right.scope && !(left.outcome === 'flat' && !left.scope) &&
+      !(right.outcome === 'flat' && !right.scope)) return 'unresolved';
+  return left.outcome === right.outcome ? 'equivalent' : 'opposed';
+}
+
+/** A difference in wording alone cannot establish an experimentally discriminating observation. */
 export function identifyDiscriminatingObservations(hypotheses: Hypothesis[]): DiscriminationResult {
   if (hypotheses.length < 2) throw new Error('区分性观察至少需要两条竞争假设');
   const pairs: HypothesisPair[] = [];
+  const grouped = hypotheses.map(predictionsByObservable);
   for (let i = 0; i < hypotheses.length; i++) {
     for (let j = i + 1; j < hypotheses.length; j++) {
       const a = hypotheses[i], b = hypotheses[j];
-      const left = new Map(a.predicts.map(item => [key(item.observable), item]));
-      const right = new Map(b.predicts.map(item => [key(item.observable), item]));
-      const shared = [...new Set([...left.keys(), ...right.keys()])];
-      const observables: ObservableComparison[] = shared.map(name => {
+      const left = grouped[i], right = grouped[j];
+      const observableNames = new Set([...left.keys(), ...right.keys()]);
+      const observables: ObservableComparison[] = [...observableNames].map(name => {
         const one = left.get(name), two = right.get(name);
+        const predictionsA = one ? [...one.expected] : [], predictionsB = two ? [...two.expected] : [];
+        const relation = compareExpected(predictionsA, predictionsB);
         return {
           observable: one?.observable ?? two!.observable,
-          expected_a: one?.expected ?? null, expected_b: two?.expected ?? null,
-          discriminating: Boolean(one && two && key(one.expected) !== key(two.expected)),
+          expected_a: predictionsA.join(' / ') || null, expected_b: predictionsB.join(' / ') || null,
+          relation, discriminating: relation === 'opposed',
         };
       });
       const discriminating = observables.filter(item => item.discriminating).map(item => item.observable);
       const both = observables.filter(item => item.expected_a && item.expected_b);
       const verdict: HypothesisPair['verdict'] = discriminating.length ? 'discriminating'
+        : observables.some(item => item.relation === 'unresolved') ? 'unresolved_expectation'
         : both.length ? 'same_expectation' : 'no_shared_observable';
       pairs.push({
         a: a.hypothesis_id, b: b.hypothesis_id, observables, discriminating, verdict,
@@ -106,12 +152,17 @@ export function identifyDiscriminatingObservations(hypotheses: Hypothesis[]): Di
           ? `可用「${discriminating.join('、')}」区分：两条假设对该观察量的预期不同。`
           : verdict === 'same_expectation'
             ? '两条假设对共同观察量的预期相同，这些观察不能区分它们。'
+            : verdict === 'unresolved_expectation'
+              ? '共同观察量的预测措辞、参照对象或多重预期尚不能确定为互斥；请明确同一比较中的方向。'
             : '两条假设没有对同一观察量给出预期；现有信息不能区分。',
       });
     }
   }
-  const unresolved: string[] = [];
-  if (!pairs.some(pair => pair.verdict === 'discriminating')) unresolved.push('现有假设之间没有可区分观察；允许输出“现有信息不能区分”，不能升级为已证明。');
+  const unresolved = pairs.flatMap(pair => {
+    const unclear = pair.observables.filter(item => item.relation === 'unresolved').map(item => item.observable);
+    return unclear.length ? [pair.a + ' / ' + pair.b + ' 的预测需要明确参照对象和互斥结果：' + unclear.join('、')] : [];
+  });
+  if (!pairs.some(pair => pair.verdict === 'discriminating')) unresolved.unshift('现有假设之间没有可区分观察；允许输出“现有信息不能区分”，不能升级为已证明。');
   return {
     pairs,
     per_hypothesis: hypotheses.map(hypothesis => ({

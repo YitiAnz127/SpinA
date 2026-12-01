@@ -22,7 +22,8 @@ mkdir -p data/paper data/literature
 | `data/literature/selected-500.jsonl` | 可选，仅批处理需要。每行一个 JSON：`{"paper_id":"SPINA-0001","doi":"10.xxxx/xxxx","title":"..."}`。单篇 `/distill` 不需要此文件。 | 否 |
 | `data/distillation/` | 程序自动创建：工作库 SQLite、逐任务运行目录、页图缓存、批处理队列与单实例锁。 | 否 |
 | `data/distillation/spina.sqlite` | 你的工作库。蒸馏、人工核对、批处理都写入这里，与演示库完全分离。 | 否 |
-| `data/research/research.sqlite` | 研究分析层产物库：材料身份、样品谱系、系列对照、论断、假设与计算规范。与制备记录分开保存。 | 否 |
+| `data/research/research.sqlite` | 研究课题、冻结的预测、逐步取证、竞争假设修订和实测回填，以及材料身份、系列对照与计算规范。与制备记录分开保存。 | 否 |
+| `data/literature/local-pages.sqlite` | 已选择建立本地全文索引的正文和 SI 页文本、来源标识及文件摘要。支持从原件重建。 | 否 |
 | `data/structures/` | 可选。CIF/POSCAR 等结构文件，供计算准备读取；程序只读。 | 否 |
 
 ## 演示库与工作库

@@ -32,7 +32,7 @@ export function classifyError(error: unknown): ErrorKind {
     if (e.name === 'SyntaxError' || /模型输出不符合结构|未完整返回 JSON|空 JSON|定点修正|\bJSON\b.*(?:parse|position)|(?:Expected|Unexpected).*\bJSON\b/i.test(message)) return 'structure';
     if (/usage[ ._-]?limit|quota|rate[ _-]?limit|requests per|too many requests/i.test(message)) return 'quota';
     if (/^(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_SOCKET)$/.test(e.code ?? '') || /fetch failed|network error|socket hang|ECONNRESET|ECONNREFUSED|upstream network/i.test(message)) return 'network';
-    if (e.code === 'ENOENT' || /只有 SI|尚缺正文|没有可读文本层|不是 PDF|论文必须是小于|来源已改变|来源不足|来源版本|来源未取得/i.test(message)) return 'source';
+    if (e.code === 'ENOENT' || /只有 SI|尚缺正文|没有可读文本层|不是 PDF|论文必须是(?:小于|大小不超过)|PDF 读取期间超出|来源已改变|来源不足|来源版本|来源未取得/i.test(message)) return 'source';
     return e.cause ? classify(e.cause) : 'other';
   };
   return classify(error);

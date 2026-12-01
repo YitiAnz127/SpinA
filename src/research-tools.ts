@@ -1,7 +1,8 @@
 import { Type } from 'typebox';
+import { openWorkspaceResearch } from './research/workspace-store.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { ExperimentStore } from './distillation/store.ts';
-import { ResearchStore, SPECIMEN_RELATION_TYPES, type Observation, type SpecimenRelation } from './research/store.ts';
+import { ResearchStore, SPECIMEN_RELATION_TYPES, parseObservationUncertainty, type Observation, type SpecimenRelation } from './research/store.ts';
 import { makeArtifact, newId, nowIso, planResearchTask, TASK_TYPES, type SubjectRef } from './research/contracts.ts';
 import { resolveMaterialIdentity, relateMaterials } from './research/materials.ts';
 import { buildSpecimenLineage } from './research/specimens.ts';
@@ -35,9 +36,10 @@ const response = (value: unknown) => ({ content: [{ type: 'text' as const, text:
 async function withStores<T>(ctx: ExtensionContext, run: (knowledge: ExperimentStore, research: ResearchStore) => Promise<T> | T): Promise<T> {
   const knowledge = await ExperimentStore.openExisting(ctx.cwd);
   if (!knowledge) throw new Error('工作库不存在：研究分析需要已入库的制备记录');
-  const research = await ResearchStore.open(ctx.cwd);
-  try { return await run(knowledge, research); }
-  finally { knowledge.close(); research.close(); }
+  try {
+    const research = await openWorkspaceResearch(ctx.cwd);
+    try { return await run(knowledge, research); } finally { research.close(); }
+  } finally { knowledge.close(); }
 }
 
 function sampleOf(knowledge: ExperimentStore, paperId: string, sampleId: string | undefined, chosen?: 'verified' | 'uncertain') {
@@ -214,8 +216,10 @@ export function registerResearchTools(pi: ExtensionAPI): void {
         metric: params.metric, samples: params.samples, table_index: params.table_index,
         sample_map: params.sample_map, version: resolved.version,
       });
-      const saved: string[] = [];
-      if (params.save !== false) for (const candidate of extraction.candidates) { research.addObservation(toObservation(candidate)); saved.push(candidate.observation_id); }
+      const saved = params.save === false || !extraction.candidates.length ? [] : research.transaction(() => extraction.candidates.map(candidate => {
+        research.addObservation(toObservation(candidate));
+        return candidate.observation_id;
+      }));
       const sampleIds = [...new Set(extraction.candidates.map(candidate => candidate.sample_id))];
       const comparison = sampleIds.length >= 2 && params.save !== false
         ? analyzeSampleSeries(resolved.record, resolved.version, research, { samples: sampleIds })
@@ -307,6 +311,7 @@ export function registerResearchTools(pi: ExtensionAPI): void {
             observation_id: String(observation.observation_id ?? newId('obs')), paper_id: paperId, sample_id: sampleId,
             metric: String(observation.metric), value: observation.value as string | number,
             unit: observation.unit ? String(observation.unit) : null, method: observation.method ? String(observation.method) : null,
+            uncertainty: parseObservationUncertainty(observation.uncertainty),
             context: (observation.context ?? {}) as Record<string, string>,
             evidence: Array.isArray(observation.evidence) ? observation.evidence : [],
             provenance: 'source_reported', created_at: nowIso(),

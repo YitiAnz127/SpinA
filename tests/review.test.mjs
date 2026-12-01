@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { ExperimentStore, deliveryRecord } from '../src/distillation/store.ts';
+import { run, runJson } from './helpers/cli.mjs';
 import {
   applyReview, listReviewIssues, showPaper, resolveField, structuralErrors, pendingRepairs, issueCategory,
 } from '../src/distillation/review.ts';
@@ -147,6 +148,10 @@ test('a numeric correction without the source wording is rejected', async t => {
       evidence: [{ source_id: 'src_1', page: 3, quote: 'annealed at 850 °C' }],
     }],
   }), /原文表述 raw/);
+  for (const change of [{ value: '90' }, { unit: 'K' }]) {
+    assert.throws(() => applyReview(store, { paper_id: 'REV-1', record_ref: ref, reviewer: 'Reviewer',
+      decisions: [{ action: 'correct', field_path: 'steps.ST1.conditions.temperature', reason: '修正', ...change }] }), /原文表述 raw/);
+  }
 });
 
 test('confirming a field is recorded without changing its value', async t => {
@@ -223,7 +228,8 @@ test('a confirmed review takes the next revision across both stored versions', a
   store.publish({ ...source, revision: 3, verified_at: '2026-10-03T00:00:00.000Z', verification_status: 'verified',
     verification: { ...source.verification, issues: [] } }, store.getPaperState('REV-1'));
   store.publish({ ...source, revision: 1, verification_status: 'uncertain',
-    verification: { ...source.verification, issues: [source.verification.issues[1]] } }, store.getPaperState('REV-1'));
+    verification: { ...source.verification, issues: [source.verification.issues[1]],
+      samples: source.verification.samples.map(sample => ({ ...sample, has_confirmed_errors: false })) } }, store.getPaperState('REV-1'));
   const ref = { paper_id: 'REV-1', version: 'uncertain', revision: 1, verified_at: source.verified_at };
   const result = applyReview(store, {
     paper_id: 'REV-1', version: 'uncertain', record_ref: ref, reviewer: '李四', confirm: true,
@@ -281,6 +287,99 @@ test('dry run reports the change without writing', async t => {
   assert.equal(result.applied, false);
   assert.equal(store.getPaper('REV-1', 'uncertain').revision, 1);
   assert.equal(store.listReviewActions('REV-1').length, 0);
+});
+
+test('an explicitly linked correction closes only its issue and retires the repair request', async t => {
+  const { store, ref } = await fixture(t);
+  const requested = applyReview(store, { paper_id: 'REV-1', record_ref: ref, reviewer: 'Reviewer',
+    decisions: [{ action: 'request_repair', issue_index: 0, reason: '核对附表' }] });
+  const input = { paper_id: 'REV-1', record_ref: requested.published, reviewer: 'Reviewer', confirm: true,
+    decisions: [{ action: 'correct', issue_index: 0, field_path: 'phases.P1.formula', reason: '附表明确给出样品组成',
+      raw: 'CoFe2O4', value: 'CoFe2O4', evidence: evidence(2, 'CoFe2O4 spinel') }] };
+  const preview = applyReview(store, input, { dryRun: true });
+  assert.equal(preview.verification_status, 'verified');
+  assert.equal(pendingRepairs(store).length, 1);
+  applyReview(store, input);
+  const published = store.getPaper('REV-1', 'verified');
+  assert.deepEqual(published.verification.issues.map(issue => issue.resolution_status), ['resolved', 'unresolved']);
+  assert.equal(published.verification.samples[0].has_confirmed_errors, false);
+  assert.equal(published.verification.samples[0].has_unresolved_issues, true);
+  assert.deepEqual(published.match_entries.map(entry => entry.element_key), ['Co|Fe']);
+  assert.deepEqual(pendingRepairs(store), []);
+  const corrected = store.listReviewActions('REV-1').find(action => action.action === 'correct');
+  assert.equal(corrected.issue_index, 0);
+  assert.equal(corrected.before.issue.resolution_status, 'confirmed_error');
+  assert.equal(corrected.after.issue.resolution_status, 'resolved');
+});
+
+test('linked decisions reject mismatched fields and duplicate targets under aliases', async t => {
+  const { store, ref } = await fixture(t);
+  const confirm = { action: 'confirm', field_path: 'samples.S1.phases.P1.formula', reason: '核对' };
+  for (const decisions of [
+    [{ ...confirm, issue_index: 1 }], [{ ...confirm, issue_index: 99 }],
+    [confirm, { ...confirm, field_path: 'phases.P1.formula' }],
+    [{ action: 'request_repair', issue_index: 0, reason: '复核' }, { ...confirm, issue_index: 0 }],
+  ]) assert.throws(() => applyReview(store, { paper_id: 'REV-1', record_ref: ref, reviewer: 'Reviewer', decisions }));
+  assert.equal(store.getPaper('REV-1', 'uncertain').revision, 1);
+  assert.deepEqual(store.listReviewActions(), []);
+});
+
+test('review cannot promote a record with unconfirmed source identity or unexplained sample errors', async t => {
+  const { store } = await fixture(t);
+  for (const [identity, sampleError, expected] of [['ambiguous', false, /来源身份/], ['confirmed', true, /样品仍标/]]) {
+    const record = fixtureRecord();
+    record.verification.issues = [];
+    record.verification.source_identity = identity;
+    record.verification.samples[0].has_confirmed_errors = sampleError;
+    store.publish(record, store.getPaperState('REV-1'));
+    assert.throws(() => applyReview(store, { paper_id: 'REV-1', record_ref: showPaper(store, 'REV-1').record_ref,
+      reviewer: 'Reviewer', confirm: true, decisions: [{ action: 'confirm', field_path: 'method', reason: '检查方法' }] }), expected);
+  }
+});
+
+test('pending repairs survive unrelated human edits and expire on model republication', async t => {
+  const { store, ref } = await fixture(t);
+  const request = applyReview(store, { paper_id: 'REV-1', record_ref: ref, reviewer: 'Reviewer',
+    decisions: [{ action: 'request_repair', issue_index: 1, reason: '检查来源冲突' }] });
+  assert.equal(request.actions[0].before.action, 'source_limit');
+  assert.equal(request.actions[0].after.action, 'repair');
+  const next = applyReview(store, { paper_id: 'REV-1', record_ref: request.published, reviewer: 'Reviewer',
+    decisions: [{ action: 'confirm', field_path: 'method', reason: '检查方法' }] });
+  assert.deepEqual(pendingRepairs(store)[0].record_ref, next.published);
+  const replaced = fixtureRecord({ revision: next.published.revision + 1 });
+  store.publish(replaced, store.getPaperState('REV-1'));
+  assert.deepEqual(pendingRepairs(store), []);
+});
+
+test('reviewing the verified branch preserves a separate uncertain draft', async t => {
+  const { store } = await fixture(t);
+  const verified = fixtureRecord({ revision: 2, verification_status: 'verified' });
+  store.publish(verified, store.getPaperState('REV-1'));
+  const uncertain = fixtureRecord({ revision: 3 });
+  store.publish(uncertain, store.getPaperState('REV-1'));
+  applyReview(store, { paper_id: 'REV-1', record_ref: showPaper(store, 'REV-1', 'verified').record_ref, reviewer: 'Reviewer',
+    decisions: [{ action: 'confirm', field_path: 'method', reason: '核对' }] });
+  assert.deepEqual(store.getPaper('REV-1', 'uncertain'), uncertain);
+});
+
+test('the review CLI generates a bound template and previews it against the selected read-only database', async t => {
+  const { store, ref, root } = await fixture(t);
+  const database = join(root, 'data/distillation/spina.sqlite');
+  const output = join(root, 'review.json');
+  const args = ['template', '--paper', 'REV-1', '--reviewer', 'Reviewer', '--database', database];
+  const template = await runJson('src/review.mjs', args);
+  assert.deepEqual(template.record_ref, ref);
+  assert.deepEqual(template.decisions, []);
+  assert.equal(template.issues[0].issue_index, 0);
+  assert.equal(template.issues[0].evidence[0].page, 2);
+  assert.equal((await run('src/review.mjs', [...args, '--output', output])).code, 0);
+  assert.equal((await run('src/review.mjs', [...args, '--output', output])).code, 1);
+  template.decisions.push({ action: 'confirm', issue_index: 0, field_path: template.issues[0].field_path, reason: '核对' });
+  await writeFile(output, JSON.stringify(template));
+  const applyArgs = ['apply', '--file', output, '--database', database, '--json'];
+  assert.equal((await runJson('src/review.mjs', [...applyArgs, '--dry-run'])).applied, false);
+  assert.equal((await run('src/review.mjs', applyArgs)).code, 1);
+  assert.deepEqual(store.listReviewActions(), []);
 });
 
 test('structuralErrors catches duplicate ids and dangling material references', async t => {

@@ -1,0 +1,4 @@
+mineru==4.2.3
+docvortex==0.6.26
+lxml>=6,<7
+pypdf>=6.21.4,<7

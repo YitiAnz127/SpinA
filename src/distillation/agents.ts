@@ -86,7 +86,7 @@ async function systemPrompt(name: 'distill' | 'verify' | 'repair', schema: TSche
   const pdfSkill = name === 'repair' ? '' : (await readFile(new URL('../skills/pdf-extraction/SKILL.md', import.meta.url), 'utf8')).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
   const rules = name === 'repair'
     ? '严格按上述格式输出：顶层只有 patches（必要时 add_samples），不返回 notes/samples/assessment 等草稿级字段。\n'
-    : 'Fact只写raw和evidence；value与raw不同时才写value，unit/status/note仅在必要时填写。默认value=raw、status=reported。\n' +
+    : 'Fact默认status=reported，此时value默认等于raw。unit/status/note仅在必要时填写。not_reported和source_missing可以保留原文摘录及证据，value省略或写null。\n' +
       'raw必须连续出现于同一条quote。quote取最短充分原文；不换算、不推测、不填derived。文字证据须在页文本中，page_image仅用于实际提供的对应页图像。\n' +
       '目标相identity.value用spinel/normal_spinel/inverse_spinel；不确定时标ambiguous。只有目标相全部金属有依据时才写metal_elements.value符号数组；前驱体、载体不能替代目标相依据。\n';
   return `${fixed}\n\n${pdfSkill}\n\n当前执行阶段：${stage}\n` +

@@ -7,6 +7,7 @@ import {
   REVIEW_CATEGORIES, CATEGORY_LABELS, listReviewIssues, showPaper, applyReview, pendingRepairs,
 } from './distillation/review.ts';
 import { table, printJson, truncate, parseFlags } from './cli-format.mjs';
+import { writeExport } from './export-file.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workDatabase = resolve(root, 'data/distillation/spina.sqlite');
@@ -16,6 +17,7 @@ const usage = `SpinA 人工核对工作台（只读展示 + 受控修订）
   npm run review -- list [--category matching|value_unit|step_attribution|source]
                          [--paper SPINA-0011] [--limit 20] [--offset 0] [--all] [--json]
   npm run review -- show --paper SPINA-0011 [--version uncertain|verified] [--json]
+  npm run review -- template --paper SPINA-0011 [--version uncertain|verified] [--reviewer 姓名] [--output review.json]
   npm run review -- apply --file review.json [--bind-current] [--dry-run] [--json]
   npm run review -- history --paper SPINA-0011 [--json]
   npm run review -- pending-repair [--paper SPINA-0011] [--json]
@@ -30,7 +32,7 @@ const usage = `SpinA 人工核对工作台（只读展示 + 受控修订）
   "decisions": [
     { "action": "confirm", "field_path": "samples.S1.materials.M1.amount", "reason": "与原文表 1 一致" },
     { "action": "correct", "field_path": "samples.S1.steps.ST2.conditions.temperature",
-      "value": "850", "unit": "°C", "reason": "原文为 850 °C，原记录 850 K",
+      "value": "850", "unit": "°C", "raw": "annealed at 850 °C", "reason": "原文为 850 °C，原记录 850 K",
       "evidence": [{ "source_id": "src_1", "page": 7, "quote": "annealed at 850 °C for 4 h" }] },
     { "action": "keep_conflict", "issue_index": 2, "reason": "正文与 SI 数值冲突，保留原文说明" },
     { "action": "request_repair", "issue_index": 3, "reason": "需要模型按 SI 表 2 重新抽取" }
@@ -103,19 +105,22 @@ async function main() {
   const { values, positional } = parseFlags(process.argv.slice(2), {
     booleans: ['json', 'all', 'bindCurrent', 'dryRun', 'confirm', 'help'],
     numbers: ['limit', 'offset'],
+    strings: ['category', 'database', 'file', 'output', 'paper', 'reviewer', 'version'],
   });
   if (values.help) { console.log(usage); return; }
+  if (positional.length > 1) throw new Error('只能指定一个子命令');
   const command = positional[0] ?? 'list';
   const database = values.database ? resolve(root, values.database) : workDatabase;
-  if (!['list', 'show', 'apply', 'history', 'pending-repair'].includes(command)) throw new Error(`未知子命令：${command}\n\n${usage}`);
+  if (!['list', 'show', 'template', 'apply', 'history', 'pending-repair'].includes(command)) throw new Error(`未知子命令：${command}\n\n${usage}`);
+  if (values.output && command !== 'template') throw new Error('--output 仅用于导出审核模板');
 
   if (command === 'apply') {
     if (!values.file) throw new Error('apply 需要 --file review.json');
-    if (values.database && database !== workDatabase) throw new Error('apply 只写入工作库 data/distillation/spina.sqlite；不会修改演示库或外部数据库');
+    if (!values.dryRun && values.database && database !== workDatabase) throw new Error('apply 只写入工作库 data/distillation/spina.sqlite；预览其他库请加 --dry-run');
     const input = JSON.parse((await readFile(resolve(root, values.file), 'utf8')).replace(/^\uFEFF/, ''));
     if (values.reviewer) input.reviewer = values.reviewer;
     if (values.confirm) input.confirm = true;
-    const store = await readStore(database, false);
+    const store = await readStore(database, Boolean(values.dryRun));
     try {
       const result = applyReview(store, input, { bindCurrent: values.bindCurrent, dryRun: values.dryRun });
       if (values.json) { printJson(result); return; }
@@ -145,10 +150,28 @@ async function main() {
       printList(result, Boolean(values.all));
       return;
     }
-    if (command === 'show') {
-      if (!values.paper) throw new Error('show 需要 --paper');
+    if (command === 'show' || command === 'template') {
+      if (!values.paper) throw new Error(`${command} 需要 --paper`);
       if (values.version && !['uncertain', 'verified'].includes(values.version)) throw new Error('--version 必须为 uncertain 或 verified');
       const view = showPaper(store, values.paper, values.version);
+      if (command === 'template') {
+        const template = {
+          paper_id: view.paper.paper_id, version: view.record_ref.version, record_ref: view.record_ref,
+          reviewer: values.reviewer ?? '', reason: '', decisions: [],
+          issues: view.issues.filter(issue => issue.resolution_status !== 'resolved').map(issue => ({
+            issue_index: issue.issue_index, field_path: issue.resolved_field?.field_path ?? issue.field_path,
+            editable_field: Boolean(issue.resolved_field), sample_local_id: issue.sample_local_id,
+            resolution_status: issue.resolution_status, issue_type: issue.issue_type, current_value: issue.current_value,
+            proposed_correction: issue.proposed_correction, evidence: issue.evidence,
+          })),
+        };
+        if (!values.output) { printJson(template); return; }
+        const output = resolve(root, values.output);
+        await writeExport(root, output, JSON.stringify(template, null, 2) + '\n', database);
+        if (values.json) printJson({ output, record_ref: view.record_ref });
+        else console.log(`已保存审核模板：${output}。请填写 decisions 后运行 apply --dry-run。`);
+        return;
+      }
       if (values.json) { printJson(view); return; }
       printShow(view);
       return;

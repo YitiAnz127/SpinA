@@ -16,6 +16,7 @@ import { readSamplePreparation } from './preparation.ts';
 import { readPreparationEvidence } from './evidence.ts';
 import { searchPreparationConditions, PreparationConditionQuerySchema } from './conditions.ts';
 import { searchRouteConstraints, RouteConstraintQuerySchema } from './route.ts';
+import { prepareTargetFormula, TargetFormulaSchema } from './phase-formula.ts';
 
 const id = Type.String({ pattern: '^[A-Za-z0-9_-]{1,80}$' });
 const SourceInputSchema = Type.Object({
@@ -29,7 +30,7 @@ export const DistillInputSchema = Type.Object({
   sources: Type.Optional(Type.Array(SourceInputSchema, { minItems: 1, maxItems: 8 })),
 }, { additionalProperties: false });
 
-function verificationCall(ctx: ExtensionContext): ModelCall {
+export function verificationCall(ctx: ExtensionContext): ModelCall {
   const model = ctx.modelRegistry.find(SOL_POLICY.provider, SOL_POLICY.model);
   if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error('核验需要已配置认证的 openai-codex/gpt-6.1-sol');
   return async request => {
@@ -199,21 +200,24 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: 'read_paper_pages', label: '提取 PDF 文字和表格',
-    description: '按原始 PDF 页码读取文字、布局文本、表格和原页图；扫描页自动 OCR。传 paper_id 或 data/paper 内的 path；可单独读取 SI。每次最多 20 页，不调用蒸馏模型、不入实验库。',
+    description: '按原始 PDF 页码读取文字、表格和原页图；扫描页自动 OCR。传 paper_id 或本地论文来源路径，可单独读取 SI。每次最多 20 页，不调用蒸馏模型、不入实验库。',
     parameters: Type.Object({
       ...DistillInputSchema.properties,
       paper_id: Type.Optional(id), path: Type.Optional(Type.String({ minLength: 1 })),
       source_id: Type.Optional(Type.String({ pattern: '^src_[1-8]$' })),
+      source_kind: SourceInputSchema.properties.kind,
+      expected_sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       first_page: Type.Optional(Type.Integer({ minimum: 1 })),
       last_page: Type.Optional(Type.Integer({ minimum: 1 })),
     }, { additionalProperties: false }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     execute: async (_callId, params, signal, _onUpdate, ctx) => {
       if (params.path && (params.paper_id || params.sources)) throw new Error('请指定 path 或 paper_id／sources，不能同时指定');
-      const prepared = params.path ? { sources: [{ path: params.path }], paper: undefined }
+      if ((params.expected_sha256 || params.source_kind) && !params.path) throw new Error('校验文件摘要或指定正文／SI 时请指定 path');
+      const prepared = params.path ? { sources: [{ path: params.path, kind: params.source_kind }], paper: undefined }
         : params.paper_id ? await resolvePaper(ctx.cwd, { ...params, paper_id: params.paper_id }) : undefined;
-      if (!prepared) throw new Error('请提供 paper_id 或 data/paper 内的 path');
-      const sources = await readSources(ctx.cwd, prepared.sources, signal, { allowSI: true });
+      if (!prepared) throw new Error('请提供 paper_id 或本地论文来源路径');
+      const sources = await readSources(ctx.cwd, prepared.sources, signal, { allowSI: true, expectedSha256: params.expected_sha256 });
       const source = sources.find(source => source.id === (params.source_id ?? 'src_1'));
       if (!source) throw new Error('指定的 source_id 不存在，请先检查来源');
       const first = params.first_page ?? 1;
@@ -221,7 +225,7 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
       if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > source.pages.length || last - first >= 20) throw new Error('页码范围无效或超过 20 页');
       const pages = source.pages.filter(page => page.number >= first && page.number <= last);
       await renderSourcePages(ctx.cwd, { ...source, pages }, signal);
-      const details = { ...(prepared.paper ? { paper: prepared.paper } : {}), source: { id: source.id, path: source.path, kind: source.kind, page_count: source.pages.length }, pages };
+      const details = { ...(prepared.paper ? { paper: prepared.paper } : {}), source: { id: source.id, path: source.path, kind: source.kind, sha256: source.sha256, page_count: source.pages.length }, pages };
       const content = await imageContent(ctx.cwd, pages.flatMap(page => page.image_path ? [{ path: page.image_path, source_id: source.id, page: page.number }] : []));
       const result = response(details);
       return { ...result, content: [...result.content, ...content] };
@@ -317,23 +321,30 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: 'search_spinel_experiments', label: '检索尖晶石制备实验',
-    description: '按目标相金属集合检索，返回results、total、next_offset和has_more。默认exact，related提示含额外金属的体系，superset可分页查看补充案例。method_summary列大纲，record_ref绑定版本。missing_information/source_limitations在回答中体现，只有issues标抽取问题；certainty是存储版本，不直接作为疑惑判断。possible=true始终只表示可能匹配。total按版本/样品/相计数。',
+    description: '按目标相固定化学式 formula 或金属集合 metal_elements 检索。formula 核对同版本目标相的已报告元素计量比，返回 target_phase 原始化学式、字段路径、引文及同样品其他相。金属集合默认 exact，superset 可查含额外金属的体系。total 按版本/样品/相计数，record_ref 绑定版本。保留 method_summary、missing_information/source_limitations 和抽取 issues；possible=true 表示可能匹配。',
+    promptGuidelines: ['用户给出 NiCo2O4 这类具体化学式时传 formula；询问 Ni–Co 一类体系时传 metal_elements。用 target_phase.field_path 和 record_ref 回查库存事实。需要核对 PDF 时，按 source_pages 的 path 和 page 调用 read_paper_pages，传已有的 record_sha256 作为 expected_sha256；多相样品保留其他相的信息。'],
     parameters: Type.Object({
-      metal_elements: Type.Array(Type.String({ pattern: '^[A-Z][a-z]?$' }), { minItems: 1, maxItems: 12 }),
+      formula: Type.Optional(TargetFormulaSchema),
+      metal_elements: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Z][a-z]?$' }), { minItems: 1, maxItems: 12 })),
       include_uncertain: Type.Optional(Type.Boolean({ default: true, description: '默认 true：包含历史待核对版本和可能匹配；false 同时排除两类。' })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
       match: Type.Optional(Type.Union([Type.Literal('exact'), Type.Literal('superset')])),
-    }, { additionalProperties: false }),
+    }, { additionalProperties: false, anyOf: [{ required: ['formula'] }, { required: ['metal_elements'] }] }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     execute: async (_callId, params, _signal, _onUpdate, ctx) => {
+      const metals = params.metal_elements ?? [];
+      if (!metals.length && params.formula === undefined) throw new Error('请提供目标相 formula 或 metal_elements。');
       const store = await ExperimentStore.openExisting(ctx.cwd);
-      if (!store) return response({
-        metal_elements: [...new Set(params.metal_elements)].sort(), match: params.match ?? 'exact',
-        total: 0, offset: params.offset ?? 0, limit: params.limit ?? 20, has_more: false, next_offset: null, results: [],
-        related: { total: 0, uncertain: 0, possible: 0, metal_sets: [] },
-      });
-      try { return response(store.searchByElements(params.metal_elements, {
-        includeUncertain: params.include_uncertain, limit: params.limit, offset: params.offset, match: params.match,
+      if (!store) {
+        const target = prepareTargetFormula(params.formula, metals, params.match);
+        return response({
+          metal_elements: [...new Set(metals.length ? metals : target?.metals ?? [])].sort(), ...(target ? { formula: target.text } : {}), match: params.match ?? 'exact',
+          total: 0, offset: params.offset ?? 0, limit: params.limit ?? 20, has_more: false, next_offset: null, results: [],
+          related: { total: 0, uncertain: 0, possible: 0, metal_sets: [] },
+        });
+      }
+      try { return response(store.searchByElements(metals, {
+        formula: params.formula, includeUncertain: params.include_uncertain, limit: params.limit, offset: params.offset, match: params.match,
       })); }
       finally { store.close(); }
     },

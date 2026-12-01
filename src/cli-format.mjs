@@ -58,27 +58,34 @@ export function fail(message, code = 1) {
 /**
  * Minimal `--flag value` parser: repeated flags become arrays.
  * @param {string[]} argv
- * @param {{ booleans?: string[], numbers?: string[], repeated?: string[] }} [options]
+ * @param {{ booleans?: string[], numbers?: string[], repeated?: string[], strings?: string[] }} [options]
  */
-export function parseFlags(argv, { booleans = [], numbers = [], repeated = [] } = {}) {
+export function parseFlags(argv, { booleans = [], numbers = [], repeated = [], strings = [] } = {}) {
   /** @type {Record<string, string | number | boolean | string[]>} */
-  const values = {};
+  const values = Object.create(null);
+  const allowed = new Set([...booleans, ...numbers, ...repeated, ...strings]);
   /** @type {string[]} */
   const positional = [];
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
     if (!token.startsWith('--')) { positional.push(token); continue; }
-    const [rawName, inline] = token.slice(2).split('=', 2);
+    const equal = token.indexOf('=');
+    const rawName = token.slice(2, equal === -1 ? undefined : equal);
+    const inline = equal === -1 ? undefined : token.slice(equal + 1);
     const name = rawName.replace(/-([a-z])/g, (_, char) => char.toUpperCase());
+    if (!allowed.has(name)) throw new Error(`未知选项 --${rawName}`);
+    if (Object.hasOwn(values, name) && !repeated.includes(name)) throw new Error(`重复选项 --${rawName}`);
     if (booleans.includes(name)) {
+      if (inline !== undefined && inline !== 'true' && inline !== 'false') throw new Error(`--${rawName} 只接受 true 或 false`);
       values[name] = inline === undefined ? true : inline !== 'false';
       continue;
     }
-    const value = inline ?? argv[++index];
-    if (value === undefined) throw new Error(`--${rawName} 缺少取值`);
+    const value = inline ?? argv[index + 1];
+    if (value === undefined || (inline === undefined && value.startsWith('--'))) throw new Error(`--${rawName} 缺少取值`);
+    if (inline === undefined) index++;
     if (numbers.includes(name)) {
       const number = Number(value);
-      if (!Number.isFinite(number)) throw new Error(`--${rawName} 需要数值`);
+      if (!value.trim() || !Number.isFinite(number)) throw new Error(`--${rawName} 需要数值`);
       values[name] = number;
     } else if (repeated.includes(name)) {
       const list = /** @type {string[]} */ (values[name] ?? []);

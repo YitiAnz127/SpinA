@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { acquireLock, releaseLock, heartbeat, lockStatus, readLock, lockPath } from '../src/batch-lock.mjs';
 import { run } from './helpers/cli.mjs';
-import { reconcileQueue } from '../src/batch-recover.mjs';
+import { nextBatchItem, queueSelectedForRetry, reconcileQueue } from '../src/batch-recover.mjs';
 
 async function fixture(t) {
   const base = resolve('.runtime/tests'); await mkdir(base, { recursive: true });
@@ -88,7 +89,7 @@ const queue = () => [
 
 test('recovery turns interrupted rows back to pending without losing the run id', () => {
   const original = queue();
-  const { queue: next, report } = reconcileQueue(original, { isPublished: () => false, now: Date.parse('2026-06-01T00:00:00.000Z') });
+  const { queue: next, report } = reconcileQueue(original, { isPublished: id => id === 'C', now: Date.parse('2026-06-01T00:00:00.000Z') });
   assert.deepEqual(report.reset_pending.sort(), ['A', 'B', 'E']);
   assert.equal(next.find(item => item.paper_id === 'A').status, 'pending');
   assert.equal(next.find(item => item.paper_id === 'A').run_id, 'run-a');
@@ -124,6 +125,84 @@ test('a queue without terminal state stays unchanged', () => {
   assert.deepEqual(report.already_published, []);
 });
 
+test('explicit checks re-open an already-published selection while a range resume preserves terminal rows', () => {
+  const items=[{paper_id:'A',status:'already_published',revision:7,finished_at:'yesterday',run_id:'old-run'}];
+  queueSelectedForRetry(items,false);
+  assert.equal(items[0].status,'already_published');
+  queueSelectedForRetry(items,true);
+  assert.deepEqual(items,[{paper_id:'A',status:'pending',run_id:'old-run'}]);
+});
+
+test('a restored database without an advertised publication repairs the stale queue without resetting skipped papers', () => {
+  const {queue,report}=reconcileQueue([
+    {paper_id:'A',status:'published',revision:9,finished_at:'old',run_id:'run-a'},
+    {paper_id:'B',status:'already_published',revision:3}, {paper_id:'C',status:'published_uncertain'},
+    {paper_id:'D',status:'skipped'},
+  ],{isPublished:()=>false});
+  assert.deepEqual(report.reset_pending,['A','B','C']);
+  assert.ok(queue.slice(0,3).every(item=>item.status==='pending' && item.revision===undefined && item.finished_at===undefined));
+  assert.equal(queue[0].run_id,'run-a'); assert.equal(queue[3].status,'skipped');
+});
+
+test('restart honors saved wait deadlines and prioritizes runnable papers', () => {
+  const early = { paper_id: 'B', status: 'waiting_for_network', resume_at: '2026-01-01T01:00:00Z' };
+  const later = { paper_id: 'A', status: 'waiting_for_quota', resume_at: '2026-01-02T01:00:00Z' };
+  const ready = { paper_id: 'C', status: 'waiting_for_network', resume_at: '2025-12-31T01:00:00Z', error_kind: 'network' };
+  for (const explicit of [true, false]) {
+    const rows = structuredClone([later, early, ready]);
+    queueSelectedForRetry(rows, explicit, false, Date.parse('2026-01-01T00:00:00Z'));
+    assert.deepEqual(rows, [later, early, { paper_id: 'C', status: 'pending' }]);
+    assert.equal(nextBatchItem(rows, {}).paper_id, 'C');
+    rows[2].status = 'running';
+    assert.equal(nextBatchItem(rows, { C: 'preparing' }).paper_id, 'B');
+    assert.equal(nextBatchItem(rows, { B: 'waiting_for_network', C: 'preparing' }).paper_id, 'A');
+  }
+  const rows = [{ paper_id: 'A', status: 'checked' }];
+  queueSelectedForRetry(rows, false, true);
+  assert.equal(rows[0].status, 'checked');
+  queueSelectedForRetry(rows, false, false);
+  assert.equal(rows[0].status, 'pending');
+});
+
+test('recovery previews without writing and applied recovery clears stale activity', async t => {
+  const directory = await fixture(t);
+  await cp(resolve('src'), join(directory, 'src'), { recursive: true });
+  const entry = join(directory, 'src/batch.mjs');
+  const batch = join(directory, 'data/distillation/batch');
+  const job = join(batch, 'jobs/example');
+  const args = ['--recover', '--job', 'example'];
+  const empty = await run(entry, [...args, '--dry-run']);
+  assert.equal(empty.code, 0, empty.stderr);
+  assert.equal(JSON.parse(empty.stdout).total, 0);
+  await assert.rejects(stat(batch), { code: 'ENOENT' });
+  await mkdir(job, { recursive: true });
+  const db = new DatabaseSync(join(directory, 'data/distillation/spina.sqlite'));
+  try {
+    db.exec('CREATE TABLE papers(paper_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)');
+    db.prepare('INSERT INTO papers VALUES (?, ?)').run('A', JSON.stringify({ revision: 3 }));
+  } finally { db.close(); }
+  const queued = JSON.stringify([{ paper_id: 'A', status: 'running', run_id: 'run-a' }]);
+  const stale = JSON.stringify({ status: 'running', active_papers: { A: 'verify' }, current_paper: 'A',
+    current_stage: 'verify', run_id: 'run-a', mode: 'check_existing_drafts' });
+  await writeFile(join(job, 'queue.json'), queued);
+  await writeFile(join(job, 'state.json'), stale);
+  const preview = await run(entry, [...args, '--dry-run']);
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.deepEqual(JSON.parse(preview.stdout).reset_pending, ['A']);
+  assert.equal(await readFile(join(job, 'queue.json'), 'utf8'), queued);
+  assert.equal(await readFile(join(job, 'state.json'), 'utf8'), stale);
+  const applied = await run(entry, args);
+  assert.equal(applied.code, 0, applied.stderr);
+  const state = JSON.parse(await readFile(join(job, 'state.json'), 'utf8'));
+  assert.deepEqual(state.counts, JSON.parse(preview.stdout).counts);
+  assert.equal(state.status, 'recovered');
+  assert.equal(state.current_paper, null);
+  assert.equal(state.current_stage, null);
+  assert.deepEqual(state.active_papers, {});
+  assert.equal(state.run_id, undefined);
+  assert.equal(JSON.parse(await readFile(join(job, 'queue.json'), 'utf8'))[0].run_id, 'run-a');
+});
+
 test('named jobs observe the shared writer lock and read their own state snapshot', async t => {
   const directory = await fixture(t);
   await cp(resolve('src'), join(directory, 'src'), {recursive:true});
@@ -141,4 +220,45 @@ test('named jobs observe the shared writer lock and read their own state snapsho
   assert.equal(recovery.code, 1);
   assert.match(recovery.stderr, /拒绝恢复/);
   await assert.rejects(stat(join(job,'queue.json')), /ENOENT/);
+});
+
+test('the new catalog dry run finds archived sources, skips unverified body files and never creates a queue', async t => {
+  const directory = await fixture(t);
+  await cp(resolve('src'), join(directory, 'src'), { recursive: true });
+  const catalog = join(directory, 'data/literature/new-500');
+  for (const folder of ['fulltext', 'supplement']) await mkdir(join(catalog, folder), { recursive: true });
+  await mkdir(join(directory, 'data/paper'), { recursive: true });
+  const makeEntry = (number, selected = true) => ({ paper_id: `NEW-${number}`, doi: `10.1234/${number}`, title: `Paper ${number}`, selected });
+  const [ready, toVerify, missing, candidate] = [makeEntry('0001'), makeEntry('0002'), makeEntry('0003'), makeEntry('0901', false)];
+  await writeFile(join(catalog, 'metadata.jsonl'), [ready, toVerify, missing, candidate].map(row => JSON.stringify(row)).join('\n'));
+  await writeFile(join(catalog, 'acquisition_ledger.jsonl'), [{ ...ready, fulltext_status: '此次下载',
+    fulltext_local_path: 'C:\\old-workspace\\fulltext\\10.1234_0001.pdf', si_status: '此次下载',
+    si_local_path: 'C:\\old-workspace\\supplement\\10.1234_0001_SI_s001.pdf' },
+  { ...toVerify, fulltext_status: '待核验' }].map(row => JSON.stringify(row)).join('\n'));
+  await writeFile(join(catalog, 'fulltext/10.1234_0001.pdf'), '%PDF-1.7 body');
+  await writeFile(join(catalog, 'supplement/10.1234_0001_SI_s001.pdf'), '%PDF-1.7 SI');
+  await writeFile(join(directory, 'data/paper/10.1234_0002.pdf'), '%PDF-1.7 abstract');
+  const entry = join(directory, 'src/batch.mjs');
+  const result = await run(entry, ['--catalog', 'new-500', '--after', 'NEW-0000', '--dry-run']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.counts, { ready: 1, already_published: 0, source_unavailable: 2 });
+  assert.deepEqual(report.items[0].sources.map(source => source.kind), ['body', 'si']);
+  assert.match(report.items[1].message, /待核验/);
+  const single = await run(entry, ['--only', 'NEW-0001', '--dry-run']);
+  assert.equal(single.code, 0, single.stderr);
+  assert.deepEqual(JSON.parse(single.stdout).items.map(item => item.paper_id), ['NEW-0001']);
+  const rejected = await run(entry, ['--only', 'NEW-0901', '--dry-run']);
+  assert.equal(rejected.code, 1);
+  assert.match(rejected.stderr, /不在主清单/);
+  await assert.rejects(stat(join(directory, 'data/distillation')), { code: 'ENOENT' });
+});
+
+test('batch rejects unrecognized and duplicate options before starting work', async () => {
+  const typo = await run('src/batch.mjs', ['--status', '--dry-runn']);
+  assert.equal(typo.code, 1);
+  assert.match(typo.stderr, /dry-runn/);
+  const duplicate = await run('src/batch.mjs', ['--status', '--job', 'first', '--job', 'second']);
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.stderr, /重复.*--job/);
 });

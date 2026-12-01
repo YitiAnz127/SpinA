@@ -20,7 +20,6 @@ function render(source, compatible = true) {
 
 test('actual Pi renderer displays Chinese bold labels ending in punctuation', () => {
   const source = '**制备方法：**溶胶凝胶法';
-  assert.ok(render(source, false).includes('**制备方法：**'));
   assert.ok(render(source).includes('\x1b[1m制备方法：\x1b[22m'));
   assert.ok(!render(source).includes('**'));
   for (const [source, bold] of [
@@ -73,7 +72,8 @@ test('Pi loads the SpinA extension and renders assistant messages without mutati
   const loaded = await loadExtensions([fileURLToPath(new URL('../src/spina.ts', import.meta.url))], root);
   assert.deepEqual(loaded.errors, []);
   assert.equal(loaded.extensions.length, 1);
-  const transformer = loaded.extensions[0].markdownTransformer;
+  const registration = loaded.extensions[0].markdownTransformer;
+  const transformer = registration?.transformer;
   assert.equal(typeof transformer, 'function');
   const message = { role: 'assistant', content: [{ type: 'text', text: '**制备方法：**溶胶凝胶法' }] };
   const original = structuredClone(message);

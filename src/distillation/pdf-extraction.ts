@@ -4,7 +4,7 @@ import { realpathSync as realpath } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SourceDocument } from './schema.ts';
-import { sourceVersion, sourcePageDirectory } from './source-version.ts';
+import { assertSourceDigest, sourceVersion, sourcePageDirectory } from './source-version.ts';
 import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 
@@ -12,7 +12,7 @@ const pagesSchema = Type.Array(Type.Object({
   number: Type.Integer({ minimum: 1 }), text: Type.String(),
   layout_text: Type.Optional(Type.String()), native_text: Type.Optional(Type.String()),
   ocr_image: Type.Optional(Type.String()),
-  extraction_method: Type.Optional(Type.Union(['pdfjs', 'pdfplumber', 'pypdf', 'tesseract'].map(value => Type.Literal(value)))),
+  extraction_method: Type.Optional(Type.Union(['pdfjs', 'pdfplumber', 'pypdf', 'tesseract', 'mineru'].map(value => Type.Literal(value)))),
   warnings: Type.Optional(Type.Array(Type.String())),
   tables: Type.Optional(Type.Array(Type.Object({ bbox: Type.Array(Type.Number()), rows: Type.Array(Type.Array(Type.Union([Type.String(), Type.Null()]))) }))),
 }), { minItems: 1 });
@@ -74,10 +74,15 @@ function runTool(executable: string, args: string[], signal?: AbortSignal): Prom
 }
 
 /** Undefined retains the existing PDF.js path when Python has not been configured. */
-export async function extractPdf(root: string, pdf: string, signal?: AbortSignal): Promise<SourceDocument['pages'] | undefined> {
+export async function extractPdf(root: string, pdf: string, signal?: AbortSignal, localOnly = false): Promise<SourceDocument['pages'] | undefined> {
+  const mineruPython = process.env.SPINA_MINERU_PYTHON?.trim();
+  if (mineruPython && !localOnly) {
+    const script = fileURLToPath(new URL('../skills/pdf-extraction/scripts/extract-mineru.py', import.meta.url));
+    return parseExtractionPages(await runTool(resolve(root, mineruPython), ['-X', 'utf8', script, pdf], signal));
+  }
   const tools = await pdfTools(root);
   if (!tools.python) return undefined;
-  const version = await sourceVersion(root, pdf);
+  const version = await sourceVersion(root, pdf, signal);
   const base = resolve(root, '.runtime/pdf-extraction');
   await mkdir(base, { recursive: true });
   await within(root, base);
@@ -87,6 +92,7 @@ export async function extractPdf(root: string, pdf: string, signal?: AbortSignal
     const pages = parseExtractionPages(output);
     const scanned = pages.filter(page => page.ocr_image);
     if (scanned.length) {
+      await assertSourceDigest(root, pdf, version.sha256, signal);
       const langPath = await ocrLanguageDirectory(root, tools.ocr_lang_path!);
       const languages = tools.ocr_languages!.split('+');
       if (!languages.length || languages.some(lang => !/^[a-z_]+$/.test(lang))) throw new Error('OCR 语言配置无效');

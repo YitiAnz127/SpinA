@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { FactSchema, VerificationSchema, DraftSchema, derivePhaseMetalElements, type Draft, type Evidence, type Fact } from './schema.ts';
 import type { ExperimentStore, PublishedRecord, ReviewAction, ReviewActionKind, RecordReference, HumanReview } from './store.ts';
 import { preparationChain } from './preparation.ts';
-import { isExtractionIssue, issueText, missingInformation, sourceLimitations } from './missing-information.ts';
+import { isSourceLimitationIssue, issueText, missingInformation, sourceLimitations } from './missing-information.ts';
 import { matchingEntries } from './pipeline.ts';
 
 type Issue = PublishedRecord['verification']['issues'][number];
@@ -88,6 +88,13 @@ export function resolveField(draft: Draft, fieldPath: string): ResolvedField | n
   return matches.length === 1 ? matches[0] : null;
 }
 
+function issueField(draft: Draft, issue: Issue): ResolvedField | null {
+  const path = issue.sample_local_id && !issue.field_path.startsWith('samples.')
+    ? `samples.${issue.sample_local_id}.${issue.field_path}` : issue.field_path;
+  const field = resolveField(draft, path);
+  return issue.sample_local_id && field?.sample_local_id !== issue.sample_local_id ? null : field;
+}
+
 function resolveScopedField(draft: Draft, fieldPath: string): ResolvedField | null {
   const match = /^samples\.([^.]+)\.(.+)$/.exec(fieldPath);
   if (!match) return null;
@@ -100,8 +107,8 @@ function resolveScopedField(draft: Draft, fieldPath: string): ResolvedField | nu
   if (rest === 'measured_composition') return { ...base, kind: 'measured_composition', fact: sample.measured_composition };
   let part = /^variables\.(.+)$/.exec(rest);
   if (part) {
-    const variable = (sample.variables ?? []).find(item => item.name === part![1]);
-    return variable ? { ...base, kind: 'variable', fact: variable.fact } : null;
+    const variables = (sample.variables ?? []).filter(item => item.name === part![1]);
+    return variables.length === 1 ? { ...base, kind: 'variable', fact: variables[0].fact } : null;
   }
   part = /^materials\.([^.]+)\.(identity|amount|concentration)$/.exec(rest);
   if (part) {
@@ -126,8 +133,8 @@ function resolveScopedField(draft: Draft, fieldPath: string): ResolvedField | nu
   part = /^steps\.([^.]+)\.conditions\.(.+)$/.exec(rest);
   if (part) {
     const step = sample.steps.find(item => item.local_id === part![1]);
-    const condition = step?.conditions.find(item => item.name === part![2]);
-    return condition ? { ...base, kind: 'step_condition', fact: condition.fact, context: { step_id: step!.local_id } } : null;
+    const conditions = step?.conditions.filter(item => item.name === part![2]);
+    return conditions?.length === 1 ? { ...base, kind: 'step_condition', fact: conditions[0].fact, context: { step_id: step!.local_id } } : null;
   }
   return null;
 }
@@ -188,7 +195,7 @@ export function showPaper(store: ExperimentStore, paperId: string, version?: 've
       affects_matching: issue.affects_matching, sample_local_id: issue.sample_local_id, field_path: issue.field_path,
       current_value: issue.current_value, proposed_correction: issue.proposed_correction,
       evidence: issue.source_evidence, evidence_available: issue.source_evidence.length > 0,
-      resolved_field: resolveField(record.draft, issue.field_path),
+      resolved_field: issueField(record.draft, issue),
     })),
     missing_information: missingInformation(record).map(item => ({ sample_id: item.sample_id, field_path: item.field_path, message: item.message })),
     source_limitations: sourceLimitations(record).map(item => ({ sample_id: item.sample_id, field_path: item.field_path, message: item.message })),
@@ -218,17 +225,22 @@ export function structuralErrors(record: PublishedRecord): string[] {
     }
     for (const phase of sample.phases) {
       if (phase.metal_elements?.status === 'reported' && !derivePhaseMetalElements(phase, true)) errors.push(`相 ${phase.local_id} 的金属元素与化学式冲突`);
-      evidenceErrors(phase.formula, `samples.${sample.local_id}.phases.${phase.local_id}.formula`);
-      evidenceErrors(phase.identity, `samples.${sample.local_id}.phases.${phase.local_id}.identity`);
+      for (const key of ['formula', 'identity', 'purity', 'metal_elements'] as const) {
+        if (phase[key]) evidenceErrors(phase[key], `samples.${sample.local_id}.phases.${phase.local_id}.${key}`);
+      }
     }
     for (const material of sample.materials) {
       for (const key of ['identity', 'amount', 'concentration'] as const) evidenceErrors(material[key], `samples.${sample.local_id}.materials.${material.local_id}.${key}`);
     }
     for (const step of sample.steps) {
       evidenceErrors(step.operation, `samples.${sample.local_id}.steps.${step.local_id}.operation`);
+      if (step.description) evidenceErrors(step.description, `samples.${sample.local_id}.steps.${step.local_id}.description`);
       for (const condition of step.conditions) evidenceErrors(condition.fact, `samples.${sample.local_id}.steps.${step.local_id}.conditions.${condition.name}`);
     }
-    evidenceErrors(sample.method, `samples.${sample.local_id}.method`);
+    for (const key of ['method', 'nominal_composition', 'measured_composition'] as const) {
+      if (sample[key]) evidenceErrors(sample[key], `samples.${sample.local_id}.${key}`);
+    }
+    for (const variable of sample.variables ?? []) evidenceErrors(variable.fact, `samples.${sample.local_id}.variables.${variable.name}`);
     const materialIds = new Set(sample.materials.map(material => material.local_id));
     const inherited = new Map<string, number>();
     const visited = new Set([sample.local_id]);
@@ -302,12 +314,29 @@ export interface ReviewResult {
   structural_warnings: string[];
 }
 
-const factSnapshot = (fact: Fact | null) => fact ? { raw: fact.raw, value: fact.value, unit: fact.unit, status: fact.status, note: fact.note, evidence: fact.evidence } : null;
+const issueSnapshot = (issue: Issue) => ({
+  issue_type: issue.issue_type, resolution_status: issue.resolution_status, action: issue.action,
+});
+const factSnapshot = (fact: Fact, issue?: Issue) => ({
+  ...fact, ...(issue ? { issue: issueSnapshot(issue) } : {}),
+});
+
+function closeReviewedIssue(record: PublishedRecord, issue: Issue, sampleId: string) {
+  issue.resolution_status = 'resolved';
+  const sample = record.verification.samples.find(item => item.sample_local_id === sampleId);
+  if (sample) {
+    const open = record.verification.issues.filter(item => item.resolution_status !== 'resolved' &&
+      (item.sample_local_id === sampleId || item.sample_local_id === null));
+    if (!open.some(item => item.resolution_status === 'confirmed_error')) sample.has_confirmed_errors = false;
+    if (!open.length) sample.has_unresolved_issues = false;
+  }
+  if (record.uncertainties) record.uncertainties = record.uncertainties.filter(message => message !== issueText(issue));
+}
 
 /**
  * Apply human decisions to a copy of the stored record, then publish one new revision
- * with the audit rows in the same transaction. The model's verification is never rewritten:
- * only the fields a person actually reviewed appear in `human_review.actions`.
+ * with the audit rows in the same transaction. Field edits close an issue only
+ * when the reviewer explicitly selects it and its field is unambiguous.
  */
 export function applyReview(store: ExperimentStore, input: ReviewInput, options: { bindCurrent?: boolean; now?: Date; dryRun?: boolean } = {}): ReviewResult {
   const reviewer = String(input.reviewer ?? '').trim();
@@ -315,10 +344,13 @@ export function applyReview(store: ExperimentStore, input: ReviewInput, options:
   if (reviewer.length > 80) throw new Error('审核人名称过长');
   if (!Array.isArray(input.decisions) || !input.decisions.length) throw new Error('没有审核决定');
   if (input.decisions.length > 100) throw new Error('一次最多提交 100 条审核决定');
-  const version: 'verified' | 'uncertain' = input.version ?? input.record_ref?.version ?? (store.getUncertainPaper(input.paper_id) ? 'uncertain' : 'verified');
-  const original = store.getPaper(input.paper_id, version);
-  if (!original) throw new Error(`库中没有该论文的 ${version} 版本：${input.paper_id}`);
   const expected = store.getPaperState(input.paper_id);
+  const version = input.version ?? input.record_ref?.version ?? (expected.uncertain ? 'uncertain' : 'verified');
+  if (version !== 'verified' && version !== 'uncertain') throw new Error('version 必须为 verified 或 uncertain');
+  if (input.confirm !== undefined && typeof input.confirm !== 'boolean') throw new Error('confirm 必须是布尔值');
+  const snapshot = expected[version];
+  if (!snapshot) throw new Error(`库中没有该论文的 ${version} 版本：${input.paper_id}`);
+  const original: PublishedRecord = JSON.parse(snapshot);
   const previous: RecordReference = { paper_id: original.paper.paper_id, version, revision: original.revision, verified_at: original.verified_at };
   if (input.record_ref) {
     if (input.record_ref.paper_id !== previous.paper_id || input.record_ref.version !== version ||
@@ -332,33 +364,47 @@ export function applyReview(store: ExperimentStore, input: ReviewInput, options:
   const record = structuredClone(original);
   // Revisions are monotonic across both stored versions, so a confirmed review never
   // collides with a newer record in the other table.
-  const counterpart = store.getPaper(input.paper_id, version === 'uncertain' ? 'verified' : 'uncertain');
-  const nextRevision = Math.max(original.revision, counterpart?.revision ?? 0) + 1;
+  const counterpart = expected[version === 'uncertain' ? 'verified' : 'uncertain'];
+  const nextRevision = Math.max(original.revision, counterpart ? JSON.parse(counterpart).revision : 0) + 1;
   const actions: ReviewAction[] = [];
   const touchedFields = new Set<string>();
-  let phaseCorrected = false;
+  const touchedIssues = new Set<number>();
+  let matchingChanged = false;
 
   input.decisions.forEach((decision, index) => {
     const reason = String(decision.reason ?? input.reason ?? '').trim();
     if (!reason) throw new Error(`第 ${index + 1} 条决定缺少理由（reason）；审核记录必须可追溯`);
     if (!['confirm', 'correct', 'keep_conflict', 'request_repair'].includes(decision.action)) throw new Error(`第 ${index + 1} 条决定的 action 无效`);
-    if (['confirm', 'correct'].includes(decision.action)) {
+    const fieldDecision = decision.action === 'confirm' || decision.action === 'correct';
+    const issueIndex = decision.issue_index;
+    const issue = issueIndex === undefined ? undefined : record.verification.issues[issueIndex];
+    if (issueIndex !== undefined || !fieldDecision) {
+      if (!Number.isInteger(issueIndex) || !issue) throw new Error(`第 ${index + 1} 条决定需要有效的 issue_index`);
+      if (touchedIssues.has(issueIndex!)) throw new Error(`重复处理问题 #${issueIndex}`);
+      if (issue.resolution_status === 'resolved') throw new Error(`问题 #${issueIndex} 已标记解决`);
+      touchedIssues.add(issueIndex!);
+    }
+    if (fieldDecision) {
       const fieldPath = String(decision.field_path ?? '').trim();
       if (!fieldPath) throw new Error(`第 ${index + 1} 条决定缺少 field_path`);
-      if (touchedFields.has(fieldPath)) throw new Error(`同一字段不能在一次提交中重复决定：${fieldPath}`);
-      touchedFields.add(fieldPath);
       const resolved = resolveField(record.draft, fieldPath);
       if (!resolved) throw new Error(`字段不存在或不可直接编辑：${fieldPath}；请使用 review show 中的对象 ID 与字段名`);
-      const before = factSnapshot(resolved.fact);
+      if (touchedFields.has(resolved.field_path)) throw new Error(`同一字段不能在一次提交中重复决定：${resolved.field_path}`);
+      touchedFields.add(resolved.field_path);
+      if (issue && issueField(record.draft, issue)?.field_path !== resolved.field_path) {
+        throw new Error(`问题 #${issueIndex} 与字段 ${resolved.field_path} 不对应`);
+      }
+      const before = factSnapshot(resolved.fact, issue);
       if (decision.action === 'correct') {
         const fact = resolved.fact;
         if ([decision.value, decision.unit, decision.raw, decision.evidence, decision.note, decision.status].every(item => item === undefined)) {
           throw new Error(`correct 需要至少一项修改（value/unit/raw/evidence/note/status）：${fieldPath}`);
         }
-        // A changed number must come with the source wording; otherwise the stored quote and value diverge.
-        if (decision.value !== undefined && decision.raw === undefined && fact.raw) {
-          const rendered = Array.isArray(decision.value) ? decision.value.join('、') : String(decision.value);
-          if (!fact.raw.includes(rendered)) throw new Error(`修改数值时必须同时提供原文表述 raw：${fieldPath}；旧原文为「${fact.raw}」`);
+        const changedValue = decision.value !== undefined && JSON.stringify(decision.value) !== JSON.stringify(fact.value);
+        const changedUnit = decision.unit !== undefined && decision.unit !== fact.unit;
+        const reported = (decision.status ?? fact.status) === 'reported';
+        if (reported && (changedValue || changedUnit) && !decision.raw?.trim()) {
+          throw new Error(`修改已报告的值或单位时必须同时提供原文表述 raw：${fieldPath}`);
         }
         if (decision.value !== undefined) fact.value = decision.value;
         if (decision.unit !== undefined) fact.unit = decision.unit;
@@ -366,31 +412,27 @@ export function applyReview(store: ExperimentStore, input: ReviewInput, options:
         if (decision.raw !== undefined) fact.raw = decision.raw;
         if (decision.evidence !== undefined) fact.evidence = decision.evidence;
         if (decision.note !== undefined) fact.note = decision.note;
-        if (fact.raw === null && fact.value !== null) {
-          const rendered = Array.isArray(fact.value) ? fact.value.join('、') : String(fact.value);
-          fact.raw = fact.unit ? `${rendered} ${fact.unit}` : rendered;
-        }
         if (fact.status === 'reported') {
           if (fact.value === null) throw new Error(`reported 字段必须有值：${fieldPath}`);
           if (!fact.evidence.length) throw new Error(`改为 reported 时必须给出证据（source_id、page、quote）：${fieldPath}；没有引文请改标 ambiguous 或 not_reported`);
           if (!fact.raw) throw new Error(`reported 字段必须保留原文表述（raw）：${fieldPath}`);
         }
         if (!Check(FactSchema, fact)) throw new Error(`修改后的字段不符合数据合同：${fieldPath}`);
-        if (/^phase_(formula|identity|metal_elements)$/.test(resolved.kind)) phaseCorrected = true;
+        if (/^phase_(formula|identity|metal_elements)$/.test(resolved.kind)) matchingChanged = true;
+      }
+      if (issue) {
+        closeReviewedIssue(record, issue, resolved.sample_local_id);
+        if (issue.affects_matching) matchingChanged = true;
       }
       actions.push({
         action_id: randomUUID(), paper_id: previous.paper_id, version, revision: nextRevision,
-        reviewer, reviewed_at: now, action: decision.action, field_path: fieldPath, issue_index: null,
-        reason, before, after: factSnapshot(resolved.fact), evidence: decision.evidence ?? null, record_ref: previous,
+        reviewer, reviewed_at: now, action: decision.action, field_path: resolved.field_path, issue_index: issueIndex ?? null,
+        reason, before, after: factSnapshot(resolved.fact, issue), evidence: decision.evidence ?? null, record_ref: previous,
       });
       return;
     }
-    const issueIndex = decision.issue_index;
-    if (!Number.isInteger(issueIndex) || issueIndex! < 0 || issueIndex! >= record.verification.issues.length) {
-      throw new Error(`第 ${index + 1} 条决定需要有效的 issue_index（0–${record.verification.issues.length - 1}）`);
-    }
-    const issue = record.verification.issues[issueIndex!];
-    if (issue.resolution_status === 'resolved') throw new Error(`问题 #${issueIndex} 已标记解决，无需再次处理`);
+    if (!issue) throw new Error('缺少要处理的问题');
+    const before = issueSnapshot(issue);
     if (decision.action === 'keep_conflict') {
       if (issue.resolution_status === 'confirmed_error' || issue.action === 'repair') {
         throw new Error(`问题 #${issueIndex} 是已确认的抽取错误，不能改标为原文冲突；请用 correct 修正字段，或 request_repair 请求模型修正`);
@@ -404,23 +446,27 @@ export function applyReview(store: ExperimentStore, input: ReviewInput, options:
     actions.push({
       action_id: randomUUID(), paper_id: previous.paper_id, version, revision: nextRevision,
       reviewer, reviewed_at: now, action: decision.action, field_path: issue.field_path, issue_index: issueIndex!,
-      reason, before: { issue_type: issue.issue_type, resolution_status: issue.resolution_status, action: issue.action },
-      after: { issue_type: issue.issue_type, resolution_status: issue.resolution_status, action: issue.action },
+      reason, before,
+      after: issueSnapshot(issue),
       evidence: issue.source_evidence.length ? issue.source_evidence : null, record_ref: previous,
     });
   });
 
   let rebuilt = false;
-  if (phaseCorrected && record.verification.source_identity === 'confirmed') {
+  if (matchingChanged && record.verification.source_identity === 'confirmed') {
     record.match_entries = matchingEntries(record.draft, record.verification);
     record.candidate_match_entries = matchingEntries(record.draft, record.verification, true)
       .filter(entry => !record.match_entries.some(match => match.sample_local_id === entry.sample_local_id && match.phase_local_id === entry.phase_local_id));
     rebuilt = true;
   }
 
-  const remaining = record.verification.issues.filter(isExtractionIssue);
+  if (input.confirm && record.verification.source_identity !== 'confirmed') throw new Error('须核实论文来源身份，才能整篇确认');
+  const remaining = record.verification.issues.filter(issue => issue.resolution_status !== 'resolved' && !isSourceLimitationIssue(issue));
   if (input.confirm && remaining.length) {
     throw new Error(`仍有 ${remaining.length} 条未解决的抽取问题，不能整篇确认为已核验：${remaining.slice(0, 3).map(issueText).join('；')}`);
+  }
+  if (input.confirm && record.verification.samples.some(sample => sample.has_confirmed_errors)) {
+    throw new Error('样品仍标有已确认的抽取错误，请复核对应问题后再整篇确认');
   }
   record.verification_status = input.confirm ? 'verified' : (original.verification_status ?? version);
   const human: HumanReview = {
@@ -444,14 +490,37 @@ export function applyReview(store: ExperimentStore, input: ReviewInput, options:
 }
 
 /** Pending model repairs requested by a reviewer, ready to be fed to repair_uncertain_paper. */
-export function pendingRepairs(store: ExperimentStore, paperId?: string): { paper_id: string; version: string; issue_index: number; field_path: string; reason: string; reviewer: string; reviewed_at: string }[] {
-  const actions = store.listReviewActions(paperId).filter(action => action.action === 'request_repair');
-  const latest = new Map<string, ReviewAction>();
-  for (const action of actions) latest.set(`${action.paper_id}|${action.issue_index}`, action);
-  return [...latest.values()].map(action => ({
-    paper_id: action.paper_id, version: action.version, issue_index: action.issue_index ?? -1,
-    field_path: action.field_path, reason: action.reason, reviewer: action.reviewer, reviewed_at: action.reviewed_at,
-  }));
+export function pendingRepairs(store: ExperimentStore, paperId?: string) {
+  const histories = new Map<string, ReviewAction[]>();
+  for (const action of store.listReviewActions(paperId)) {
+    const key = JSON.stringify([action.paper_id, action.version]);
+    const history = histories.get(key);
+    if (history) history.push(action);
+    else histories.set(key, [action]);
+  }
+  return [...histories.values()].flatMap(history => {
+    const { paper_id, version } = history[0];
+    if (!history.some(action => action.action === 'request_repair')) return [];
+    const record = store.getPaper(paper_id, version);
+    if (!record?.human_review) return [];
+    const record_ref = { paper_id, version, revision: record.revision, verified_at: record.verified_at };
+    // Follow the applied review chain. A new model extraction may reuse the same
+    // issue index and field path for an entirely different problem.
+    let cursor = record_ref;
+    const seen = new Set<number>();
+    return history.sort((a, b) => b.revision - a.revision).flatMap((action, index, sorted) => {
+      if (action.revision !== cursor.revision || action.reviewed_at !== cursor.verified_at) return [];
+      if (sorted[index + 1]?.revision !== action.revision) cursor = action.record_ref;
+      const i = action.issue_index;
+      if (i === null || seen.has(i)) return [];
+      seen.add(i);
+      const issue = record.verification.issues[i];
+      if (action.action !== 'request_repair' || !issue || issue.field_path !== action.field_path ||
+        issue.resolution_status === 'resolved' || issue.action !== 'repair') return [];
+      return [{ paper_id, version, record_ref, issue_index: i, field_path: issue.field_path,
+        reason: action.reason, reviewer: action.reviewer, reviewed_at: action.reviewed_at }];
+    });
+  });
 }
 
 /** Chain helper used by the CLI to print the sample tree next to an issue. */
