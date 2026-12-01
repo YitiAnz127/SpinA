@@ -10,9 +10,11 @@ import { assistantMarkdownCompatibility } from './markdown.ts';
 import { registerLiteratureTools } from './literature/tools.ts';
 import { weknoraConfig } from './literature/weknora.ts';
 import { localIndexCoverage } from './literature/local-index.ts';
+import { registerKnowledgeTools } from './knowledge-tools.ts';
 
 export default function spina(pi: ExtensionAPI) {
   pi.registerMarkdownTransformer(assistantMarkdownCompatibility);
+  registerKnowledgeTools(pi, 'data/distillation/spina.sqlite', process.env.SPINA_KNOWLEDGE_PAGES?.trim());
   registerDistillationTools(pi);
   registerResearchTools(pi);
   registerInvestigationTools(pi);

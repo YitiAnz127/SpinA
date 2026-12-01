@@ -103,6 +103,9 @@ const symbol = '(?:' + [...elementSymbols].sort((a, b) => b.length - a.length).j
 const chemical = new RegExp(`(?<![a-zA-Z0-9])(?:${symbol}(?:[ \\t]*\\d+(?:\\.\\d+)?)?[ \\t]*){2,15}(?![a-zA-Z0-9])`, 'g');
 const chineseTerms = concepts.flatMap(group => group.filter(term => /\p{Script=Han}/u.test(term)));
 
+// The structured-evidence retriever uses the same chemical tokenization and terminology as full-text search.
+export { indexedWords as literatureWords, concepts as literatureConcepts };
+
 function indexedWords(source: string) {
   const normalized = source.normalize('NFKC').replace(/[−–]/g, '-');
   const chemicalTerms: string[] = [];

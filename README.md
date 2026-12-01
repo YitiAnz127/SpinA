@@ -278,6 +278,23 @@ npm run batch -- --recover    # 对照数据库终态重排队列（不调用模
 
 恢复规则：数据库里已提交的发布记录优先于队列行，已发布论文会转为 `already_published`，不会重复扣费；中断的 `running/claimed` 回到 `pending` 并保留 `run_id`，已完成阶段的调用缓存仍可复用；等待窗口已过的 `waiting_for_*` 重新排队，未过期的保留。`--check-only` / `--repair-existing` 会重跑指定论文，不受“已发布即跳过”影响。
 
+## 从研究问题寻找论文和证据
+
+可以直接用材料、工艺或实验现象提问。检索会返回不同论文中的样品、所匹配的步骤或 PDF 原页片段，以及各自的文件编号和物理页码。下例使用随项目分发的演示库，无需模型密钥。
+
+```powershell
+npm run literature -- discover "水热制备与共沉淀制备的铁氧体，各有什么前驱体和后处理记录？" --database data/demo/spina.sqlite --limit 6
+```
+
+默认搜索库存中带页码的证据。要一起搜索本地原件的文字层，可用 Python 3.11+ 和 Poppler 的 `pdftotext` 生成逐页快照。命令中的数据库需要与后续查询使用同一个文件。生成器会汇报哪些附件缺失，目标文件须为新路径。
+
+```powershell
+python src/literature/knowledge-source-pages.py --project-root . --database data/demo/spina.sqlite --output data/literature/demo-knowledge-pages.jsonl
+npm run literature -- discover "哪些工艺使用模板，脱模板和成相分别在哪一步？" --database data/demo/spina.sqlite --pages data/literature/demo-knowledge-pages.jsonl
+```
+
+原页结果给出页内文字位置。样品归属需要结合原句判断。图表、没有可读文字层的页和缺失的附件可能需要另查。Pi 问答中的 `discover_knowledge_evidence` 使用工作库；将 `SPINA_KNOWLEDGE_PAGES` 设为**据工作库生成**的快照路径，还可调用 `read_knowledge_page` 阅读命中页及邻页。
+
 ## 人工核对
 
 `uncertain` 不等于抽取错误：问题可能来自原文歧义、历史状态或真实抽取错误。`npm run review` 提供不依赖模型的核对入口：

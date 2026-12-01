@@ -7,8 +7,12 @@ import { selectLiteratureBackend } from './literature/backend.ts';
 import { syncLiteratureCorpus } from './literature/corpus.ts';
 import { indexLocalLiterature, localLiteratureStatus, searchLocalLiterature, verifyLocalLiterature } from './literature/local-index.ts';
 import { indexLiterature, literatureStatus, searchLiterature } from './literature/weknora.ts';
+import { loadKnowledgeCorpus, presentKnowledgeHits, searchKnowledge } from './knowledge-discovery.ts';
 
 const usage = `SpinA 全文索引
+
+  npm run literature -- discover <知识问题> [--database <知识库.sqlite>] [--pages <原页快照.jsonl>]
+       [--mode lexical|focused|diverse] [--limit 6] [--paper <已找到的论文>] [--source body|si] [--verified-only]
 
   npm run literature -- index <来源清单.json|.jsonl> [--backend local|weknora]
   npm run literature -- index --paper <paper_id> [--database <知识库.sqlite>] [--source body|si]
@@ -35,6 +39,20 @@ async function paperManifest(id, file, kind) {
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help' || args.includes('--help')) { console.log(usage); return; }
+  if (command === 'discover') {
+    const { values, positionals } = parseArgs({args,allowPositionals:true,options:{
+      database:{type:'string'},pages:{type:'string'},mode:{type:'string'},limit:{type:'string'},
+      paper:{type:'string'},source:{type:'string'},'verified-only':{type:'boolean'},
+    }});
+    if (values.source && !['si','body'].includes(values.source)) throw new Error('--source 只接受 body 或 si');
+    const pages = values.pages ?? process.env.SPINA_KNOWLEDGE_PAGES;
+    const corpus = await loadKnowledgeCorpus(resolve(root,values.database ?? 'data/distillation/spina.sqlite'),
+      {includeUncertain:!values['verified-only'],pagesPath:pages ? resolve(root,pages) : undefined});
+    const result = searchKnowledge(corpus,positionals.join(' '),{mode:values.mode,limit:values.limit === undefined ? 6 : Number(values.limit),
+      paper_id:values.paper,source_kind:values.source});
+    console.log(JSON.stringify({...result,hits:presentKnowledgeHits(result.hits)}, null, 2));
+    return;
+  }
   if (!['index', 'status', 'search', 'sync'].includes(command)) throw new Error(usage);
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     backend: { type: 'string' }, paper: { type: 'string' }, database: { type: 'string' }, source: { type: 'string' },
