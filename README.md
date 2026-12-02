@@ -295,6 +295,22 @@ npm run literature -- discover "哪些工艺使用模板，脱模板和成相分
 
 原页结果给出页内文字位置。样品归属需要结合原句判断。图表、没有可读文字层的页和缺失的附件可能需要另查。Pi 问答中的 `discover_knowledge_evidence` 使用工作库；将 `SPINA_KNOWLEDGE_PAGES` 设为**据工作库生成**的快照路径，还可调用 `read_knowledge_page` 阅读命中页及邻页。
 
+比较两种材料或路线时，可以分别声明所需证据。下面的命令先为每个材料找候选研究，再在入选的论文里找相应工序和原页。两侧共用 8 条结果。每条结果的 `target_index` 表示哪次搜索返回了它，材料归属仍须根据引文核实。
+
+```powershell
+npm run literature -- discover "比较电纺与共沉淀路线的热处理" --database data/demo/spina.sqlite --pages data/literature/demo-knowledge-pages.jsonl --mode scoped --target "电纺金属氧化物纤维" --target "共沉淀铁氧体粉末" --need "退火温度、时间和气氛" --limit 8
+```
+
+一项 `--need` 可由各目标共用；各目标要查不同事实时，按顺序提供同样数量的 `--need`。使用 `--mode flat` 可对同样的目标直接在全库排片段，适合交叉核查候选。省略这些选项时沿用单查询入口。
+
+需要核实答案中的数字时，`check-quote` 会在指定论文、文件和物理页上找连续引文，再检查引文包含的数值与单位。命令支持温度、时间、电位、百分数及简单等价换算。范围、近似值或速率会提示复核。找到数字后，仍需从上下文确认它属于哪个样品、操作或测量指标。
+
+```powershell
+npm run literature -- check-quote --database data/demo/spina.sqlite --pages data/literature/demo-knowledge-pages.jsonl --paper <论文编号> --source-id <来源编号> --page <物理页> --quote "<检索返回的一段连续原文>" --value "120 min"
+```
+
+返回值包括实际原文和页内字符位置。若原文把数值与样品紧邻标注，例如 `369 mV (CuFe2O4)`，可以重复传入 `--pair "CuFe2O4=369 mV"` 等配对。所有配对都有直接文本依据且量纲一致时，工具给出规范单位下的数值升序。遇到分散在表头、图例或其他句子的标签，会提示需要查原页。命令退出码为零表示引文已定位，所请求的数值和显式配对均找到。在 Pi 的已配置原页快照会话中，可调用 `check_knowledge_quote` 做同样的检查。
+
 ## 人工核对
 
 `uncertain` 不等于抽取错误：问题可能来自原文歧义、历史状态或真实抽取错误。`npm run review` 提供不依赖模型的核对入口：

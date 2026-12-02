@@ -13,8 +13,11 @@ type Hit = {
   paper_id: string; doi: string; title: string; version: RecordReference['version']; record_ref: RecordReference;
   sample_id: string; sample: string; source_id: string; source_kind: 'body' | 'si'; source_path: string; page: number;
   part: string; locations: string[]; quote: string; quotes: string[]; fields: Field[]; score: number;
+  page_text_offset?: number;
 };
 type Document = { hit: Hit; words: Map<string, number>; length: number; study: string; contextual: Set<string>; local: Set<string>; bibliography?: boolean };
+export { terms as knowledgeTerms, concepts as knowledgeConcepts };
+export type { Hit as KnowledgeHit };
 export type KnowledgeCorpus = {
   documents: Document[]; df: Map<string, number>; meanLength: number; papers: number; indexedSamples: number; pdfPassages: number; warnings: string[];
 };
@@ -147,8 +150,9 @@ function* windows(text: string) {
       if (last) end = start + 440 + last.index! + last[0].length;
       else if (space >= 0) end = start + 440 + space;
     }
-    const quote = text.slice(start, end).trim();
-    if (quote) yield {quote, start, end};
+    const raw = text.slice(start, end), quote = raw.trim();
+    const offset = start + raw.length - raw.trimStart().length;
+    if (quote) yield {quote, start:offset, end:offset + quote.length};
     if (end === text.length) break;
     let next = end - 100;
     while (next < end && !/\s/u.test(text[next])) next++;
@@ -189,7 +193,7 @@ export async function loadKnowledgeCorpus(databasePath: string, options: {paperI
         for (const word of words.keys()) corpus.df.set(word,(corpus.df.get(word) ?? 0)+1);
         const hit: Hit = {paper_id,title,doi,version,record_ref:{paper_id,version,revision:record.revision,verified_at:record.verified_at},
           sample_id:'',sample:'',source_id:source.id,source_kind:source.kind,source_path:source.path,page:p.page,
-          part:'pdf_passage',locations:[`PDF 页内提取文本字符 ${start + 1}–${end}`], quote,quotes:[quote],fields:[],score:0};
+          part:'pdf_passage',locations:[`PDF 页内提取文本字符 ${start + 1}–${end}`], page_text_offset:start, quote,quotes:[quote],fields:[],score:0};
         // Reference-list windows often contain many relevant titles but do not
         // report those experiments for the paper whose PDF is being read.
         const bibliography = (quote.match(/\b(?:19|20)\d{2}\b/g) ?? []).length >= 3 &&

@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { checkKnowledgeQuote, QuoteCheckSchema } from './knowledge-quote.ts';
 
 export interface KnowledgePage {
   paper_id: string; source_id: string; page: number; source_kind: 'body' | 'si';
@@ -60,8 +61,23 @@ export function readKnowledgePage(snapshot: KnowledgePages, request: PageRequest
     scope: 'PDF 物理页文字层，表格阅读顺序可能不同于版面；页内内容的样品归属需按原句判断。' };
 }
 
+export async function loadBoundKnowledgePages(file: string, database: string) {
+  const [snapshot,bytes] = await Promise.all([loadKnowledgePages(file),readFile(database)]);
+  if (createHash('sha256').update(bytes).digest('hex') !== snapshot.database_sha256) throw new Error('原页快照与当前知识库版本不符');
+  return snapshot;
+}
+
 export function registerKnowledgePageTool(pi: Pick<ExtensionAPI,'registerTool'>, file: string, database: string) {
   let cached: { stamp: string; snapshot: Promise<KnowledgePages> } | undefined;
+  async function snapshot(cwd: string) {
+    const path = resolve(cwd,file), db = resolve(cwd,database);
+    const [a,b] = await Promise.all([stat(path),stat(db)]);
+    const stamp = JSON.stringify([path,a.size,a.mtimeMs,db,b.size,b.mtimeMs]);
+    if (cached?.stamp !== stamp) cached = { stamp, snapshot:loadBoundKnowledgePages(path,db) };
+    const current = cached;
+    try { return await current.snapshot; }
+    catch (err) { if (cached === current) cached = undefined; throw err; }
+  }
   pi.registerTool({
     name: 'read_knowledge_page', label: '回查候选论文原页',
     description: '用检索所得的 paper_id、source_id 和物理页码读取 PDF 文字层。可查同一来源的邻页，用原文关键词定位或按 next_offset 续读。',
@@ -71,16 +87,18 @@ export function registerKnowledgePageTool(pi: Pick<ExtensionAPI,'registerTool'>,
       offset: Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }),
     execute: async (_id, input, signal, _update, ctx) => {
       signal?.throwIfAborted();
-      const path = resolve(ctx.cwd, file), db = resolve(ctx.cwd, database);
-      const [a,b] = await Promise.all([stat(path), stat(db)]);
-      const stamp = JSON.stringify([path, a.size, a.mtimeMs, db, b.size, b.mtimeMs]);
-      if (cached?.stamp !== stamp) {
-        cached = { stamp, snapshot: Promise.all([loadKnowledgePages(path), readFile(db)]).then(([snapshot, bytes]) => {
-          if (createHash('sha256').update(bytes).digest('hex') !== snapshot.database_sha256) throw new Error('原页快照与当前知识库版本不符');
-          return snapshot;
-        }) };
-      }
-      const result = readKnowledgePage(await cached.snapshot, input);
+      const result = readKnowledgePage(await snapshot(ctx.cwd), input);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  });
+  pi.registerTool({
+    name:'check_knowledge_quote',label:'定位引文并核对数值单位',
+    annotations:{readOnlyHint:true, openWorldHint:false},
+    description:'在指定论文、来源和物理页内定位连续原文。quantities 核对简单数值及单位；assignments 核对紧邻的样品标签与数值。显式配对同量纲时报告数值升序。范围、速率、样品身份与实验可比性需核实。',
+    parameters:QuoteCheckSchema,
+    execute:async (_id,input,signal,_update,ctx) => {
+      signal?.throwIfAborted();
+      const result = checkKnowledgeQuote(await snapshot(ctx.cwd),input);
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
     },
   });

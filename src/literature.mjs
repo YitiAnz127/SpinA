@@ -2,17 +2,24 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { Check } from 'typebox/value';
+import { loadBoundKnowledgePages } from './knowledge-pages.ts';
+import { checkKnowledgeQuote, QuoteCheckSchema } from './knowledge-quote.ts';
 import { ExperimentStore } from './distillation/store.ts';
 import { selectLiteratureBackend } from './literature/backend.ts';
 import { syncLiteratureCorpus } from './literature/corpus.ts';
 import { indexLocalLiterature, localLiteratureStatus, searchLocalLiterature, verifyLocalLiterature } from './literature/local-index.ts';
 import { indexLiterature, literatureStatus, searchLiterature } from './literature/weknora.ts';
 import { loadKnowledgeCorpus, presentKnowledgeHits, searchKnowledge } from './knowledge-discovery.ts';
+import { planKnowledgeQuestion, presentPlanEvidence, searchKnowledgePlan } from './knowledge-plan.ts';
 
 const usage = `SpinA 全文索引
 
+  npm run literature -- check-quote --pages <页快照.jsonl> --database <知识库.sqlite> --paper <论文号> --source-id <来源号> --page <物理页> --quote <原文> [--value <数值和单位> ...] [--pair "样品=数值 单位" ...]
+
   npm run literature -- discover <知识问题> [--database <知识库.sqlite>] [--pages <原页快照.jsonl>]
-       [--mode lexical|focused|diverse] [--limit 6] [--paper <已找到的论文>] [--source body|si] [--verified-only]
+       [--mode lexical|focused|diverse|scoped|flat] [--limit 6] [--paper <已找到的论文>] [--source body|si] [--verified-only]
+       [--target <材料/路线> ... --need <要核查的事实> ...]
 
   npm run literature -- index <来源清单.json|.jsonl> [--backend local|weknora]
   npm run literature -- index --paper <paper_id> [--database <知识库.sqlite>] [--source body|si]
@@ -39,17 +46,48 @@ async function paperManifest(id, file, kind) {
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help' || args.includes('--help')) { console.log(usage); return; }
+  if (command === 'check-quote') {
+    const {values} = parseArgs({args,options:{pages:{type:'string'},database:{type:'string'},paper:{type:'string'},
+      'source-id':{type:'string'},page:{type:'string'},quote:{type:'string'},value:{type:'string',multiple:true},pair:{type:'string',multiple:true}}});
+    const file = values.pages || process.env.SPINA_KNOWLEDGE_PAGES;
+    const assignments = (values.pair ?? []).map(p=>{
+      const split=p.lastIndexOf('=');
+      if (split<1 || !p.slice(split+1).trim()) throw Error('--pair 格式为 样品=数值 单位');
+      return {label:p.slice(0,split).trim(),quantity:p.slice(split+1).trim()};
+    });
+    const input = {paper_id:values.paper,source_id:values['source-id'],page:Number(values.page),quote:values.quote,quantities:values.value ?? [],assignments};
+    if (!file || !Check(QuoteCheckSchema,input)) throw Error('请指定原页快照、论文编号、来源编号、正整数页码及至少8字符的连续原文');
+    const snapshot = await loadBoundKnowledgePages(resolve(root,file),resolve(root,values.database ?? 'data/distillation/spina.sqlite'));
+    const result = checkKnowledgeQuote(snapshot,input);
+    console.log(JSON.stringify(result,null,2));
+    if (result.status !== 'quote_located' || result.quantities.some(q => q.status !== 'number_and_unit_present') ||
+      result.assignments.some(a => a.status !== 'explicit_local_pair')) process.exitCode=1;
+    return;
+  }
   if (command === 'discover') {
     const { values, positionals } = parseArgs({args,allowPositionals:true,options:{
       database:{type:'string'},pages:{type:'string'},mode:{type:'string'},limit:{type:'string'},
       paper:{type:'string'},source:{type:'string'},'verified-only':{type:'boolean'},
+      target:{type:'string',multiple:true},need:{type:'string',multiple:true},
     }});
     if (values.source && !['si','body'].includes(values.source)) throw new Error('--source 只接受 body 或 si');
     const pages = values.pages ?? process.env.SPINA_KNOWLEDGE_PAGES;
     const corpus = await loadKnowledgeCorpus(resolve(root,values.database ?? 'data/distillation/spina.sqlite'),
       {includeUncertain:!values['verified-only'],pagesPath:pages ? resolve(root,pages) : undefined});
-    const result = searchKnowledge(corpus,positionals.join(' '),{mode:values.mode,limit:values.limit === undefined ? 6 : Number(values.limit),
-      paper_id:values.paper,source_kind:values.source});
+    const query = positionals.join(' ');
+    const limit = values.limit === undefined ? undefined : Number(values.limit);
+    if (values.target || values.need || values.mode === 'scoped' || values.mode === 'flat') {
+      if (values.mode && !['scoped','flat'].includes(values.mode)) throw new Error('--target 适用于 scoped 或 flat 模式');
+      const needs = values.need ?? [], subjects = values.target ?? [];
+      if (needs.length && (!subjects.length || (needs.length !== 1 && needs.length !== subjects.length))) {
+        throw new Error('--need 应为多个 --target 共用一项，或与各 --target 一一对应');
+      }
+      const plan = subjects.length ? {query,targets:subjects.map((subject,i)=>({subject,evidence:needs[i] ?? needs[0] ?? query}))} : planKnowledgeQuestion(query);
+      const result = searchKnowledgePlan(corpus,plan,{strategy:values.mode,limit,paper_id:values.paper,source_kind:values.source});
+      console.log(JSON.stringify({...result,hits:presentPlanEvidence(result.hits)},null,2));
+      return;
+    }
+    const result = searchKnowledge(corpus,query,{mode:values.mode,limit,paper_id:values.paper,source_kind:values.source});
     console.log(JSON.stringify({...result,hits:presentKnowledgeHits(result.hits)}, null, 2));
     return;
   }
