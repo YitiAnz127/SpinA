@@ -311,6 +311,8 @@ npm run literature -- check-quote --database data/demo/spina.sqlite --pages data
 
 返回值包括实际原文和页内字符位置。若原文把数值与样品紧邻标注，例如 `369 mV (CuFe2O4)`，可以重复传入 `--pair "CuFe2O4=369 mV"` 等配对。所有配对都有直接文本依据且量纲一致时，工具给出规范单位下的数值升序。遇到分散在表头、图例或其他句子的标签，会提示需要查原页。命令退出码为零表示引文已定位，所请求的数值和显式配对均找到。在 Pi 的已配置原页快照会话中，可调用 `check_knowledge_quote` 做同样的检查。
 
+也可以对已经写好的回答和它实际看到的片段运行 `npm run literature -- audit-answer --packet hits.json --answer answer.txt --question "原始问题"`。`hits.json` 可直接用 discover 的 JSON 输出。检查会指出未展示的页码、与来源不一致的片段编号，以及数字或题中点名的样品在相应片段里找不到的位置。这些标记用于回查；否定句、推导值、复合引文和定性结论需要另作判断。
+
 ## 人工核对
 
 `uncertain` 不等于抽取错误：问题可能来自原文歧义、历史状态或真实抽取错误。`npm run review` 提供不依赖模型的核对入口：

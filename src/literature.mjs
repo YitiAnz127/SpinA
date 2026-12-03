@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { Check } from 'typebox/value';
 import { loadBoundKnowledgePages } from './knowledge-pages.ts';
 import { checkKnowledgeQuote, QuoteCheckSchema } from './knowledge-quote.ts';
+import { auditKnowledgeAnswer } from './knowledge-answer.ts';
 import { ExperimentStore } from './distillation/store.ts';
 import { selectLiteratureBackend } from './literature/backend.ts';
 import { syncLiteratureCorpus } from './literature/corpus.ts';
@@ -14,6 +15,8 @@ import { loadKnowledgeCorpus, presentKnowledgeHits, searchKnowledge } from './kn
 import { planKnowledgeQuestion, presentPlanEvidence, searchKnowledgePlan } from './knowledge-plan.ts';
 
 const usage = `SpinA 全文索引
+
+  npm run literature -- audit-answer --packet <检索结果.json> --answer <答文.txt> [--question <原问题>]
 
   npm run literature -- check-quote --pages <页快照.jsonl> --database <知识库.sqlite> --paper <论文号> --source-id <来源号> --page <物理页> --quote <原文> [--value <数值和单位> ...] [--pair "样品=数值 单位" ...]
 
@@ -46,6 +49,16 @@ async function paperManifest(id, file, kind) {
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help' || args.includes('--help')) { console.log(usage); return; }
+  if (command === 'audit-answer') {
+    const {values}=parseArgs({args,options:{packet:{type:'string'},answer:{type:'string'},question:{type:'string'}}});
+    if (!values.packet || !values.answer) throw Error('请提供 --packet 与 --answer 文件');
+    const [source,text]=await Promise.all([readFile(resolve(root,values.packet),'utf8'),readFile(resolve(root,values.answer),'utf8')]);
+    const data=JSON.parse(source.replace(/^\uFEFF/,''));
+    const hits=Array.isArray(data) ? data : data.hits;
+    if (!Array.isArray(hits)) throw Error('片段文件应为数组或包含 hits 数组的检索输出');
+    console.log(JSON.stringify(auditKnowledgeAnswer(values.question ?? data.query ?? '',text,hits),null,2));
+    return;
+  }
   if (command === 'check-quote') {
     const {values} = parseArgs({args,options:{pages:{type:'string'},database:{type:'string'},paper:{type:'string'},
       'source-id':{type:'string'},page:{type:'string'},quote:{type:'string'},value:{type:'string',multiple:true},pair:{type:'string',multiple:true}}});

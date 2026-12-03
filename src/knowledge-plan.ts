@@ -179,6 +179,7 @@ export function presentPlanEvidence(hits: readonly PlanHit[], maxChars = 6200) {
   if (!Number.isInteger(maxChars) || maxChars < 640) throw new Error('证据输出窗口至少需要 640 字符');
   const result = [];
   let remaining = maxChars - 2;
+  let nextEvidenceId = 1;
   for (const [i, hit] of hits.entries()) {
     const budget = Math.floor(remaining / (hits.length - i));
     const selected = chooseQuote(hit);
@@ -186,7 +187,7 @@ export function presentPlanEvidence(hits: readonly PlanHit[], maxChars = 6200) {
     const matching = hit.fields.filter(field => field.quote_index === selected);
     const operation = matching.find(f => f.field_path.endsWith('.operation') && f.status === 'reported');
     const operationName = operation?.value ?? operation?.raw;
-    const row = { evidence_id: 'E' + (result.length + 1), target_index: hit.target_index, target_indices: hit.target_indices, paper_id: hit.paper_id,
+    const row = { evidence_id: 'E' + nextEvidenceId, target_index: hit.target_index, target_indices: hit.target_indices, paper_id: hit.paper_id,
       title: hit.title.slice(0, 150), sample_id: hit.sample_id || null, sample: hit.sample?.slice(0,100) || null,
       ...(typeof operationName === 'string' && operationName.length <= 100 ? {operation:operationName} : {}), source_id: hit.source_id,
       source_kind: hit.source_kind, page: hit.page, part: hit.part, version: hit.version,
@@ -213,7 +214,9 @@ export function presentPlanEvidence(hits: readonly PlanHit[], maxChars = 6200) {
       row.fields = row.fields.filter(f => f.value != null && visible.includes(canonical(String(f.value)).replace(/\s/g, '')));
     }
     if (!row.quote.trim()) continue;
-    result.push(row); remaining -= JSON.stringify(row).length + 1;
+    result.push(row);
+    nextEvidenceId++;
+    remaining -= JSON.stringify(row).length + 1;
   }
   return result;
 }

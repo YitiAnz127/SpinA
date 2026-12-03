@@ -13,6 +13,11 @@ test('locates the actual physical-page substring and checks equivalent simple un
   assert.equal(r.excerpt,'held for 2 h\nat 350 °C.');
   assert.equal(row.text.slice(r.start,r.end),r.excerpt);
   assert.deepEqual(r.quantities.map(x=>x.status),['number_and_unit_present','number_and_unit_present','not_in_quote','unsupported_expression']);
+  const converted=lookup('held for 2 h at 350 °C.', ['120 s','623.15 K']);
+  assert.equal(converted.quantities[0].status,'not_in_quote');
+  assert.deepEqual(converted.quantities[0].equivalents,[{source_value:'2 h',value:7200,unit:'s'}]);
+  assert.equal(converted.quantities[1].status,'number_and_unit_present');
+  assert.equal(converted.quantities[1].equivalents[0].value,623.15);
   assert.equal(lookup('held for 2 h at 350 °C.',[],{source_id:'si'}).status,'source_page_unavailable');
   assert.equal(lookup('held for 2 h at 351 °C.').status,'quote_not_found');
   assert.equal(lookup('phase was COo.').status,'quote_not_found');

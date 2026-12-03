@@ -29,7 +29,7 @@ function quoteIndex(raw: string) {
 
 const number = String.raw`[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const unit = String.raw`(?:[°o◦]\s*C|K|mV|V|%|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s|days?|d|小时|分钟|秒|天)`;
-const quantityPattern = new RegExp(`(?<![\\p{L}\\p{N}._])(${number})\\s*(${unit})(?![a-zA-Z])`, 'gu');
+const quantityPattern = new RegExp(`(?<![A-Za-z\\p{N}._])(${number})\\s*(${unit})(?![a-zA-Z])`, 'gu');
 const precedingComparisonValue = new RegExp(`${number}\\s*${unit}\\s*(?:\\([^()]{1,64}\\)\\s*)?[<>≤≥]\\s*$`, 'u');
 
 function canonical(n: string, symbol: string) {
@@ -42,7 +42,7 @@ function canonical(n: string, symbol: string) {
   return ['duration_s', value * factor] as const;
 }
 
-function readQuantities(text: string, prefix = '', suffix = '') {
+export function readQuantities(text: string, prefix = '', suffix = '') {
   const normalized = text.normalize('NFKC').replace(/−/g,'-');
   return [...normalized.matchAll(quantityPattern)].map(m => {
     const before = (prefix + normalized.slice(0,m.index)).slice(-100);
@@ -50,7 +50,7 @@ function readQuantities(text: string, prefix = '', suffix = '') {
     const qualified = (/[<>≤≥]\s*$/.test(before) && !precedingComparisonValue.test(before)) ||
       /(?:[~≈±–—]|\d\s*[-−]|\b(?:about|approximately|above|below|between|to|at least|up to)|约|超过|小于)\s*$/iu.test(before) ||
       /^\s*(?:\/|±|[–—-]\s*\d|to\s+\d|per\s+\w|(?:s|min|h|cm|g|kg|dec|decade)\s*(?:\^?\s*[-−]\s*\d))/iu.test(after);
-    return { raw:m[0], normalized:canonical(m[1],m[2]), qualified, offset:m.index, end:m.index + m[0].length };
+    return { raw:m[0], unit:m[2], normalized:canonical(m[1],m[2]), qualified, offset:m.index, end:m.index + m[0].length };
   });
 }
 
@@ -87,8 +87,16 @@ export function checkKnowledgeQuote(snapshot: KnowledgePages, input: Static<type
     const matching = matches(request);
     if (!matching) return {request,status:'unsupported_expression'};
     const unqualified = matching.find(v => !v.qualified);
+    const requested = readQuantities(request)[0];
+    // Show the arithmetic even if the caller proposed an incorrect conversion.
+    // Each entry retains its own source wording. Several terms may be eligible.
+    const [dimension,zero] = canonical('0',requested.unit);
+    const scale = canonical('1',requested.unit)[1] - zero;
+    const equivalents = visible.filter(v => !v.qualified && v.normalized[0] === dimension).map(v=>({
+      source_value:v.raw, value:Number(((v.normalized[1]-zero)/scale).toPrecision(12)), unit:requested.unit,
+    }));
     return {request,status:unqualified ? 'number_and_unit_present' : matching.length ? 'qualified_or_rate' : 'not_in_quote',
-      ...(matching.length ? {source_value:(unqualified ?? matching[0]).raw} : {})};
+      ...(matching.length ? {source_value:(unqualified ?? matching[0]).raw} : {}), equivalents};
   });
   // Recognize explicit local bindings. Two names on the same page do not establish a pair.
   const normalized = excerpt.normalize('NFKC').replace(/−/g,'-');
