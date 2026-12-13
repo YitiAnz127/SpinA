@@ -529,6 +529,11 @@ export class ExperimentStore {
     }));
   }
 
+  /** Detect other writers (including WAL commits) on the desktop's persistent reader. */
+  dataVersion(): number {
+    return Number(this.db.prepare('PRAGMA data_version').get()!.data_version);
+  }
+
   close(): void { this.db.close(); }
 }
 

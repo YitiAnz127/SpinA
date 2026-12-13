@@ -4,15 +4,45 @@ node_modules/
 .env
 .env.*
 !.env.example
-data/*
-!data/README.md
-!data/demo/
+
+# 数据以带校验清单的独立 Release 分发。Git 只跟踪只读演示与说明。
+/data/*
+!/data/README.md
+!/data/demo/
+/data/demo/*
+!/data/demo/README.md
+!/data/demo/spina.sqlite
+/SpinA-data-*.zip
+/SHA256SUMS.txt
+/manifest.json
+/README-data.md
+/release-assets/
+
+# 本地构建、诊断和运行产物
+/node.exe
+/Node-LICENSE.txt
+/resources/data/
+__pycache__/
+*.pyc
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 reports/
 backups/
 exports/
 .workbuddy-ai/
 *.log
 .npmrc
+
+# 登录状态与凭据
+*.dpapi
+*.pfx
+*.pem
+*.key
+auth.json
+credentials.json
+cookies.txt
+webview/
 
 # 本地 libcurl 导出的 GitHub Cookie（含登录态），严禁入库
 http.proxy=

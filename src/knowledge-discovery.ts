@@ -15,17 +15,21 @@ type Hit = {
   part: string; locations: string[]; quote: string; quotes: string[]; fields: Field[]; score: number;
   page_text_offset?: number;
 };
-type Document = { hit: Hit; words: Map<string, number>; length: number; study: string; contextual: Set<string>; local: Set<string>; bibliography?: boolean };
+type Document = { hit: Hit; words: Map<string, number>; length: number; study: string; contextual: Set<string>; local: Set<string>; sampleIdentity?: Set<string>; bibliography?: boolean };
 export { terms as knowledgeTerms, concepts as knowledgeConcepts };
 export type { Hit as KnowledgeHit };
 export type KnowledgeCorpus = {
   documents: Document[]; df: Map<string, number>; meanLength: number; papers: number; indexedSamples: number; pdfPassages: number; warnings: string[];
 };
 
+export const knowledgeStudyKey = (paper: {doi?: string | null; paper_id: string}) =>
+  (paper.doi ?? '').trim().toLowerCase().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/u,'') || paper.paper_id.toLowerCase();
+
 const extraConcepts = [
   ['duration', 'time', 'hours', '时长', '多久', '保温时间', '持续时间', '几小时'],
   ['temperature','温度','几度','多少度'], ['atmosphere','气氛','气体','气流'],
   ['concentration', 'molarity', '浓度'], ['ratio','proportion','比例','配比'],
+  ['proteic sol-gel','protein-assisted sol-gel','gelatin-assisted sol-gel','蛋白溶胶凝胶','蛋白凝胶','明胶辅助溶胶凝胶'],
   ['heating rate','ramp rate','升温速率','升温速度'], ['flow rate','流量','流速'],
   ['solvothermal','溶剂热'], ['thermal decomposition','pyrolysis','热分解','热解'],
   ['spray pyrolysis','喷雾热解'], ['electrodeposition','electrodeposited','电沉积','电化学沉积'],
@@ -54,10 +58,15 @@ const extraConcepts = [
   ['particle size','grain size','粒径','晶粒尺寸'], ['surface area','比表面积'], ['porosity','孔隙率'],
   ['mass transport','mass transfer','传质'], ['charge transfer','电荷转移'], ['resistance','电阻'],
   ['conductivity','导电性','电导率'], ['activation energy','活化能'], ['magnetization','磁化强度'],
-  ['photoelectrochemical','光电化学'], ['photocurrent','光电流'], ['band gap','带隙'],
+  ['photoelectrochemical','光电化学'], ['photocurrent','光电流'], ['band gap','bandgap','bandgaps','带隙'],
   ['electrospinning','静电纺丝','电纺'], ['ultrasonication','超声波'], ['carbon nanotubes','碳纳米管'],
   ['dopant','doped','doping','掺杂'], ['substitution','substituted','取代'], ['nanoflowers','纳米花'],
   ['photocatalytic','photocatalysis','光催化'], ['stability','durability','稳定性','耐久性'],
+  ['photocathode','photocathodes','光阴极'], ['photoanode','photoanodes','光阳极'],
+  ['thin film','thin films','film','films','薄膜'], ['underlayer','underlayers','底层','底部缓冲层'],
+  ['carbon nanofiber','carbon nanofibers','carbon nanofibre','carbon nanofibres','CNF','碳纳米纤维','碳纤维'],
+  ['stabilization','stabilisation','stabilized','稳定化'], ['electrospinning','electrospun','电纺丝'],
+  ['silica','silicon dioxide','SiO2','二氧化硅'], ['hard template','hard templating','硬模板'],
   ...['glucose','sucrose','polyvinylpyrrolidone','acetylene black','sodium dodecyl sulfate','nafion'].map(materialSynonyms),
 ];
 // A group contributes only once regardless of how many near-synonyms a passage contains.
@@ -79,13 +88,35 @@ function concepts(value: string) {
   // Split compact formulae only for discovery. These symbol tokens never define
   // the stoichiometry or the identity of a target phase.
   const formulae = normalized.match(/(?<![a-zA-Z])(?:[A-Z][a-z]?\d*(?:\.\d+)?){2,12}(?![a-zA-Z])/g) ?? [];
-  for (const formula of formulae) if (/\d/.test(formula)) normalized += ' ' + (formula.match(/[A-Z][a-z]?/g) ?? []).join(' ');
-  return new Set(patterns.filter(([, pattern]) => pattern.test(normalized)).map(([label]) => label));
+  for (const formula of formulae) if (/\d|[a-z]O$/.test(formula)) normalized += ' ' + (formula.match(/[A-Z][a-z]?/g) ?? []).join(' ');
+  const features = new Set(patterns.filter(([, pattern]) => pattern.test(normalized)).map(([label]) => label));
+  if (features.has('ferrite')) features.add('iron');
+  return features;
 }
-function partOf(field: string) {
-  const parts = field.split('.').slice(2);
-  if (['steps','materials','phases','variables'].includes(parts[0])) return parts.slice(0,2).join('.');
-  return parts[0];
+
+// Document frequencies for translated concepts must count aliases and chemical
+// formulae as well as literal English words. The corpus is immutable after loading.
+const conceptCounts = new WeakMap<KnowledgeCorpus, Map<string,number>>();
+export function knowledgeConceptCounts(corpus: KnowledgeCorpus) {
+  let counts = conceptCounts.get(corpus);
+  if (counts) return counts;
+  counts = new Map<string,number>();
+  for (const doc of corpus.documents) {
+    for (const term of doc.contextual) counts.set(term,(counts.get(term) ?? 0)+1);
+    for (const term of doc.local) {
+      if (!doc.contextual.has(term)) counts.set(term,(counts.get(term) ?? 0)+1);
+    }
+  }
+  conceptCounts.set(corpus,counts);
+  return counts;
+}
+export function knowledgeFieldPart(sampleId: string, field: ReturnType<typeof preparationFields>[number]) {
+  const context = field.context;
+  if (typeof context?.step_id === 'string') return 'steps.' + context.step_id;
+  if (typeof context?.material_id === 'string') return 'materials.' + context.material_id;
+  if (typeof context?.phase_id === 'string') return 'phases.' + context.phase_id;
+  // Variables and sample IDs may contain periods. Do not reinterpret an ID as a path expression.
+  return field.field_path.slice(`samples.${sampleId}.`.length);
 }
 
 function indexRecords(rows: {record: PublishedRecord; version: RecordReference['version']}[], warnings: string[]): KnowledgeCorpus {
@@ -97,11 +128,12 @@ function indexRecords(rows: {record: PublishedRecord; version: RecordReference['
     const sources = new Map(record.sources.map(source => [source.id, source]));
     for (const sample of record.draft.samples) {
       const grouped = new Map<string, Hit>();
-      for (const {field_path, fact} of preparationFields(sample)) {
+      for (const field of preparationFields(sample)) {
+        const {field_path, fact} = field;
         for (const e of fact.evidence) {
           const source = sources.get(e.source_id);
           if (!source || !Number.isInteger(e.page) || e.page < 1 || e.page > source.page_count || !e.quote?.trim()) continue;
-          const part = partOf(field_path), key = JSON.stringify([part,source.id,e.page]);
+          const part = knowledgeFieldPart(sample.local_id,field), key = JSON.stringify([part,source.id,e.page]);
           let hit = grouped.get(key);
           if (!hit) {
             hit = {paper_id, title, doi, version, record_ref:ref, sample_id:sample.local_id, sample:sample.name,
@@ -121,17 +153,19 @@ function indexRecords(rows: {record: PublishedRecord; version: RecordReference['
       indexedSamples++;
       papers.add(paper_id);
       const formulas = sample.phases.filter(p => p.role === 'target_spinel').map(p => [p.formula.raw, p.metal_elements?.value].flat().join(' ')).join(' ');
-      const context = [title, sample.name, (sample.aliases ?? []).join(' '), sample.method.raw, formulas].join(' ');
+      const identity = [sample.name, (sample.aliases ?? []).join(' '), formulas].join(' ');
+      const sampleIdentity = new Set([...terms(identity), ...concepts(identity)]);
+      const context = [title, identity, sample.method.raw].join(' ');
       const contextual = concepts(context), contextTokens = terms(context);
       for (const hit of grouped.values()) {
-        const body = hit.quotes.join(' ') + ' ' + hit.fields.map(f => [f.field_path.split('.').slice(2).join(' '), f.raw, f.unit].join(' ')).join(' ');
+        const body = hit.quotes.join(' ') + ' ' + hit.fields.map(f => [f.field_path.slice(`samples.${sample.local_id}.`.length).replaceAll('.',' '), f.raw, f.unit].join(' ')).join(' ');
         const words = new Map<string,number>();
         const tokens = [...contextTokens, ...terms(body)];
         for (const word of tokens) words.set(word,(words.get(word) ?? 0)+1);
         for (const word of words.keys()) df.set(word,(df.get(word) ?? 0)+1);
         totalLength += tokens.length;
-        documents.push({hit, words, length:tokens.length, local:concepts(body), contextual,
-          study:(doi || paper_id).trim().toLowerCase()});
+        documents.push({hit, words, length:tokens.length, local:concepts(body), contextual,sampleIdentity,
+          study:knowledgeStudyKey(hit)});
       }
     }
   }
@@ -198,7 +232,7 @@ export async function loadKnowledgeCorpus(databasePath: string, options: {paperI
         // report those experiments for the paper whose PDF is being read.
         const bibliography = (quote.match(/\b(?:19|20)\d{2}\b/g) ?? []).length >= 3 &&
           /doi\.org|10\.\d{4,9}\/|et al\.|\b[A-Z]\.\s*[A-Z]\.|[A-Z][a-z]+,\s*[A-Z]\./.test(quote);
-        corpus.documents.push({hit,words,length:tokens.length,study:(doi||paper_id).trim().toLowerCase(),contextual,local:concepts(quote),bibliography});
+        corpus.documents.push({hit,words,length:tokens.length,study:knowledgeStudyKey(hit),contextual,local:concepts(quote),bibliography});
         length += tokens.length;
         corpus.pdfPassages++;
         papers.add(paper_id);
@@ -219,8 +253,9 @@ export function searchKnowledge(corpus: KnowledgeCorpus, query: string, options:
     return freq ? [[term, Math.log(1 + (corpus.documents.length - freq + 0.5)/(freq+0.5))] as const] : [];
   });
   const requested = mode === 'lexical' ? [] : [...concepts(query)];
+  const counts = requested.length ? knowledgeConceptCounts(corpus) : undefined;
   const importance = new Map(requested.map(term => {
-    const frequency = corpus.documents.reduce((sum,doc) => sum + Number(doc.local.has(term) || doc.contextual.has(term)),0);
+    const frequency = counts?.get(term) ?? 0;
     return [term, Math.min(5, Math.log(1 + corpus.documents.length / (1 + frequency)))];
   }));
   const weightSum = [...importance.values()].reduce((sum,value) => sum+value,0);

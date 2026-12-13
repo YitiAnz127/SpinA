@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f9ff" />
+    <title>SpinA · 科研工作台</title>
+    <link rel="icon" href="/spina.svg" />
+    <script>
+      try {
+        const root = document.documentElement;
+        const value = localStorage.getItem('spina.theme');
+        root.dataset.preference = ['light', 'dark'].includes(value) ? value : 'system';
+        root.dataset.theme = root.dataset.preference === 'system'
+          ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : value;
+        root.dataset.wave = localStorage.getItem('spina.wave') === 'halo' ? 'halo' : 'aurora';
+        const material = localStorage.getItem('spina.glassMode');
+        root.dataset.glassMode = ['liquid', 'frost', 'solid'].includes(material) ? material
+          : localStorage.getItem('spina.web.solid') === 'true' ? 'solid' : 'liquid';
+      } catch {}
+    </script>
+    <link rel="stylesheet" href="/glass.css" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/views.css" />
+    <link rel="stylesheet" href="/workbench.css" />
+    <link rel="stylesheet" href="/provider-settings.css" />
+    <link rel="stylesheet" href="/model-menu.css" />
+    <link rel="stylesheet" href="/conversations.css" />
+    <link rel="stylesheet" href="/motion.css" />
+  </head>
+  <body>
+    <canvas id="optical-field" aria-hidden="true"></canvas>
+    <div id="launch" aria-hidden="true">
+      <div class="launch-pool"><i></i><i></i><i></i></div>
+      <img src="/spina.svg" alt="" width="108" height="108" />
+    </div>
+    <div class="app-shell" id="shell">
+      <button class="sidebar-scrim" id="scrim" aria-label="关闭侧栏" hidden></button>
+      <aside class="sidebar glass" data-glass="panel" id="sidebar" aria-label="研究导航">
+        <div class="sidebar-head">
+          <span class="product"><img src="/spina.svg" alt="" width="33" height="33" />SpinA</span>
+          <button class="icon-button" data-action="sidebar" aria-label="收起侧栏" title="收起侧栏">
+            <svg><use href="/icons.svg#sidebar"></use></svg>
+          </button>
+        </div>
+        <nav class="primary-nav" aria-label="工作区">
+          <button data-action="new" title="新建对话 (Ctrl+N)">
+            <svg><use href="/icons.svg#edit-3"></use></svg>新建对话<kbd>Ctrl N</kbd>
+          </button>
+          <button data-action="library">
+            <svg><use href="/icons.svg#book-open"></use></svg>文献库
+          </button>
+          <button data-action="queue">
+            <svg><use href="/icons.svg#layers"></use></svg><span id="queue-name">处理队列</span>
+            <span class="count" id="file-count" hidden></span>
+          </button>
+          <button data-action="tools" id="project-tools" hidden>
+            <svg><use href="/icons.svg#grid"></use></svg>科研工具
+          </button>
+        </nav>
+        <label class="search-topics">
+          <svg><use href="/icons.svg#search"></use></svg>
+          <input id="history-filter" type="search" placeholder="搜索对话" aria-label="搜索对话" />
+        </label>
+        <div class="history" id="history-list"></div>
+        <div class="sidebar-footer">
+          <button class="settings-link" data-action="settings">
+            <svg><use href="/icons.svg#settings"></use></svg>设置
+          </button>
+        </div>
+      </aside>
+      <main class="main-stage" id="main">
+        <header class="toolbar">
+          <button id="open-sidebar" class="icon-button" data-action="sidebar" aria-label="打开侧栏">
+            <svg><use href="/icons.svg#sidebar"></use></svg>
+          </button>
+          <h1 id="page-title">新对话</h1>
+          <div class="mode-bar glass" data-glass="track" id="mode-bar" role="group" aria-label="课题视图">
+            <span class="mode-lens" aria-hidden="true"></span>
+            <button data-action="chat" aria-pressed="true">对话</button>
+            <button data-action="trace" aria-pressed="false">轨迹</button>
+          </div>
+          <button class="icon-button glass top-inspector" data-glass="control" id="detail-toggle"
+            data-action="inspector" aria-label="打开课题详情" aria-expanded="false" title="课题详情">
+            <svg><use href="/icons.svg#columns"></use></svg>
+          </button>
+        </header>
+        <div class="home-layout start" id="home-layout">
+          <div class="stage-deck" id="stage-deck" data-mode="chat">
+            <section class="stage-scroll mode-pane chat-pane" id="stage-scroll" aria-label="研究工作区">
+              <div id="welcome" class="welcome">
+                <div class="welcome-copy">
+                  <img class="hero-mark" src="/spina.svg" width="88" height="88" alt="" />
+                  <h2>今天想研究什么？</h2>
+                </div>
+              </div>
+              <div class="reading-column thread-content" id="thread-content" hidden></div>
+            </section>
+            <section class="stage-scroll mode-pane trace-pane" aria-label="研究轨迹" id="trace-scroll" inert aria-hidden="true">
+              <div class="reading-column thread-content" id="trace-content"></div>
+            </section>
+          </div>
+          <div class="composer-wrap reading-column" id="composer-wrap">
+            <section id="attachment-menu" aria-label="选择论文附件" hidden></section>
+            <button class="ask-bar glass" data-glass="ask" id="ask-bar" aria-controls="composer" aria-expanded="false" aria-keyshortcuts="Control+J" hidden>
+              <img src="/spina.svg" alt="" width="25" height="25" />向 SpinA 提问<kbd>Ctrl J</kbd>
+            </button>
+            <form class="composer glass" data-glass="composer" id="composer" aria-label="向 SpinA 提问">
+              <div id="file-chips" class="file-chips" hidden></div>
+              <p id="attachment-notice" hidden>提问时会把所选 PDF 的相关文字片段发给 OpenAI。</p>
+              <textarea id="question" rows="2" maxlength="6000" aria-label="研究问题"
+                placeholder="输入研究问题，或拖入论文 PDF…"></textarea>
+              <div class="composer-tools">
+                <button class="icon-button attach" type="button" data-action="attach" aria-label="添加论文 PDF" title="添加论文 PDF">
+                  <svg><use href="/icons.svg#plus"></use></svg>
+                </button>
+                <button class="source-pill" type="button" data-action="library" title="打开文献库">
+                  <span class="source-dot"></span><span id="source-name">本地知识库</span>
+                  <svg><use href="/icons.svg#chevron-right"></use></svg>
+                </button>
+                <button id="chat-account" class="source-pill" type="button" aria-controls="model-menu"
+                  aria-haspopup="dialog" aria-expanded="false" hidden>选择模型</button>
+                <button class="send" type="submit" aria-label="发送问题" title="发送问题" disabled>
+                  <svg><use href="/icons.svg#arrow-up"></use></svg>
+                </button>
+              </div>
+              <p id="model-notice" hidden></p>
+            </form>
+          </div>
+        </div>
+        <section class="secondary-view" id="secondary" hidden></section>
+      </main>
+      <aside class="inspector glass" data-glass="panel" id="inspector" aria-label="课题详情" hidden>
+        <div class="inspector-head">
+          <h2>课题详情</h2>
+          <button class="icon-button" data-action="inspector" aria-label="关闭课题详情">
+            <svg><use href="/icons.svg#x"></use></svg>
+          </button>
+        </div>
+        <div id="detail-body"></div>
+      </aside>
+    </div>
+    <div id="wave" aria-hidden="true"></div>
+    <div class="glass" data-glass="menu" id="topic-menu" role="menu" hidden><div class="menu-items"></div></div>
+    <div class="glass" data-glass="menu" id="picker-popover" hidden>
+      <div id="picker-options" role="listbox"></div>
+    </div>
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
+      <form>
+        <h2 id="rename-title">重命名对话</h2>
+        <input type="text" aria-label="对话名称" required maxlength="100" autocomplete="off" />
+        <div><button type="button" data-cancel>取消</button><button type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <input id="file-input" type="file" accept=".pdf,application/pdf" multiple hidden />
+    <div class="toast" role="status" id="toast" hidden></div>
+    <section id="model-menu" class="glass" data-glass="menu" role="dialog" aria-label="选择对话模型" hidden>
+      <label class="model-find">
+        <svg aria-hidden="true"><use href="/icons.svg#search"></use></svg>
+        <input id="model-filter" type="search" aria-label="搜索模型或服务" placeholder="搜索模型或服务" autocomplete="off" />
+      </label>
+      <div id="model-items"></div>
+      <button id="model-manage" type="button"><svg><use href="/icons.svg#sliders"></use></svg>管理模型与服务</button>
+    </section>
+    <script type="module" src="/app.js"></script>
+    <script type="module" src="/glass.js"></script>
+  </body>
+</html>

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { gptRuntimePaths } from './gpt-profile.mjs';
 import { promisify } from 'node:util';
 import { access, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -100,7 +101,7 @@ async function checkModels(scenario) {
   try {
     const { ModelRuntime, ModelRegistry } = await import('@earendil-works/pi-coding-agent');
     const { SOL_POLICY, SOL_LABEL } = await import('./model-policy.ts');
-    const registry = new ModelRegistry(await ModelRuntime.create({ modelsStorePath: resolve(root, '.runtime/model-store.json') }));
+    const registry = new ModelRegistry(await ModelRuntime.create({ ...gptRuntimePaths(root), modelsStorePath: resolve(root, '.runtime/model-store.json') }));
     const model = registry.find(SOL_POLICY.provider, SOL_POLICY.model);
     result.verifier = { model: SOL_LABEL, configured: Boolean(model && registry.hasConfiguredAuth(model)) };
     if (!result.verifier.configured) result.notes.push(`核验模型 ${SOL_LABEL} 未配置认证；请先在 SpinA 内完成 ChatGPT OAuth 登录`);

@@ -39,6 +39,43 @@ export async function loadKnowledgePages(file: string): Promise<KnowledgePages> 
 }
 
 type PageRequest = { paper_id: string; source_id: string; page: number; query?: string; offset?: number };
+
+function passageStart(text: string, query: string, width: number) {
+  const words = (value: string) => [...value.matchAll(/[\p{L}\p{N}]+/gu)]
+    .map(match => ({term: match[0].normalize('NFKC').toLowerCase(),offset:match.index,end:match.index+match[0].length}));
+  const requested = words(query);
+  const tokens = words(text);
+  const phrase = (entries: typeof tokens, index: number, size: number) =>
+    entries.slice(index,index+size).map(entry=>entry.term).join(' ');
+  const targets = new Map<string, number>();
+  for (let size=1; size<=3; size++) {
+    for (let i=0; i+size<=requested.length; i++) {
+      const key = phrase(requested,i,size);
+      if (size>1 || key.length>1) targets.set(key,size);
+    }
+  }
+  const occurrences = new Map<string, number>();
+  const matches: {key:string;offset:number;end:number}[] = [];
+  for (let i=0; i<tokens.length; i++) {
+    for (let size=1; size<=3 && i+size<=tokens.length; size++) {
+      const key=phrase(tokens,i,size);
+      if (!targets.has(key)) continue;
+      occurrences.set(key,(occurrences.get(key) ?? 0)+1);
+      matches.push({key,offset:tokens[i].offset,end:tokens[i+size-1].end});
+    }
+  }
+  const weights = new Map([...occurrences].map(([key,count])=>[key,targets.get(key)! ** 2 / Math.sqrt(count)]));
+  const end = text.length-width;
+  const starts = new Set([0,end, ...matches.map(match=>Math.min(end,Math.max(0,match.offset-Math.floor(width/2))))]);
+  let bestStart=0, bestScore=-1;
+  for (const start of starts) {
+    const covered = new Set(matches.filter(m=>m.offset>=start && m.end<=start+width).map(m=>m.key));
+    const score = [...covered].reduce((sum,key)=>sum+weights.get(key)!,0);
+    if (score>bestScore) { bestScore=score; bestStart=start; }
+  }
+  return bestStart;
+}
+
 export function readKnowledgePage(snapshot: KnowledgePages, request: PageRequest) {
   const { paper_id, source_id, page } = request;
   const row = snapshot.bySource.get(sourceKey(paper_id, source_id))?.get(page);
@@ -46,15 +83,7 @@ export function readKnowledgePage(snapshot: KnowledgePages, request: PageRequest
   const width = 1400, text = row.text;
   let start = request.offset ?? 0;
   if (!Number.isSafeInteger(start) || start < 0 || start >= text.length) throw new Error('offset 超出该页的文字范围');
-  if (request.offset === undefined && request.query && text.length > width) {
-    const terms = [...new Set(request.query.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];
-    let best = -1;
-    for (let cursor = 0; cursor < text.length; cursor += 700) {
-      const window = text.slice(cursor, cursor + width).normalize('NFKC').toLowerCase();
-      const score = terms.reduce((sum, term) => sum + Number(window.includes(term)), 0);
-      if (score > best) { best = score; start = cursor; }
-    }
-  }
+  if (request.offset === undefined && request.query && text.length > width) start=passageStart(text,request.query,width);
   const end = Math.min(text.length, start + width);
   return { paper_id, source_id, page, source_kind: row.source_kind, path: row.path, sha256: row.sha256,
     text: text.slice(start, end), text_offset: start, next_offset: end < text.length ? end : null,

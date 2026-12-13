@@ -1,0 +1,53 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "SpinA/1.0.0": {
+        "dependencies": {
+          "Microsoft.Web.WebView2.Core": "1.0.2535.41",
+          "Microsoft.Web.WebView2.WinForms": "1.0.2535.41"
+        },
+        "runtime": {
+          "SpinA.dll": {}
+        }
+      },
+      "Microsoft.Web.WebView2.Core/1.0.2535.41": {
+        "runtime": {
+          "Microsoft.Web.WebView2.Core.dll": {
+            "assemblyVersion": "1.0.2535.41",
+            "fileVersion": "1.0.2535.41"
+          }
+        }
+      },
+      "Microsoft.Web.WebView2.WinForms/1.0.2535.41": {
+        "runtime": {
+          "Microsoft.Web.WebView2.WinForms.dll": {
+            "assemblyVersion": "1.0.2535.41",
+            "fileVersion": "1.0.2535.41"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "SpinA/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "Microsoft.Web.WebView2.Core/1.0.2535.41": {
+      "type": "reference",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "Microsoft.Web.WebView2.WinForms/1.0.2535.41": {
+      "type": "reference",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

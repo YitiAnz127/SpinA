@@ -200,7 +200,7 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: 'read_paper_pages', label: '提取 PDF 文字和表格',
-    description: '按原始 PDF 页码读取文字、表格和原页图；扫描页自动 OCR。传 paper_id 或本地论文来源路径，可单独读取 SI。每次最多 20 页，不调用蒸馏模型、不入实验库。',
+    description: '按原始 PDF 页码读取文字、表格和原页图；扫描页自动 OCR。只需要核对文字或已提取的表格时传 include_images=false。传 paper_id 或本地论文来源路径，可单独读取 SI。每次最多 20 页，不调用蒸馏模型、不入实验库。',
     parameters: Type.Object({
       ...DistillInputSchema.properties,
       paper_id: Type.Optional(id), path: Type.Optional(Type.String({ minLength: 1 })),
@@ -209,6 +209,7 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
       expected_sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       first_page: Type.Optional(Type.Integer({ minimum: 1 })),
       last_page: Type.Optional(Type.Integer({ minimum: 1 })),
+      include_images: Type.Optional(Type.Boolean()),
     }, { additionalProperties: false }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     execute: async (_callId, params, signal, _onUpdate, ctx) => {
@@ -224,10 +225,11 @@ export function registerDistillationTools(pi: ExtensionAPI): void {
       const last = params.last_page ?? Math.min(first + 4, source.pages.length);
       if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > source.pages.length || last - first >= 20) throw new Error('页码范围无效或超过 20 页');
       const pages = source.pages.filter(page => page.number >= first && page.number <= last);
-      await renderSourcePages(ctx.cwd, { ...source, pages }, signal);
+      if (params.include_images !== false) await renderSourcePages(ctx.cwd, { ...source, pages }, signal);
       const details = { ...(prepared.paper ? { paper: prepared.paper } : {}), source: { id: source.id, path: source.path, kind: source.kind, sha256: source.sha256, page_count: source.pages.length }, pages };
-      const content = await imageContent(ctx.cwd, pages.flatMap(page => page.image_path ? [{ path: page.image_path, source_id: source.id, page: page.number }] : []));
       const result = response(details);
+      if (params.include_images === false) return result;
+      const content = await imageContent(ctx.cwd, pages.flatMap(page => page.image_path ? [{ path: page.image_path, source_id: source.id, page: page.number }] : []));
       return { ...result, content: [...result.content, ...content] };
     },
   });

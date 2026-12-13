@@ -11,10 +11,14 @@ import { registerLiteratureTools } from './literature/tools.ts';
 import { weknoraConfig } from './literature/weknora.ts';
 import { localIndexCoverage } from './literature/local-index.ts';
 import { registerKnowledgeTools } from './knowledge-tools.ts';
+import { registerKnowledgeTurns } from './knowledge-turn.ts';
 
 export default function spina(pi: ExtensionAPI) {
   pi.registerMarkdownTransformer(assistantMarkdownCompatibility);
-  registerKnowledgeTools(pi, 'data/distillation/spina.sqlite', process.env.SPINA_KNOWLEDGE_PAGES?.trim());
+  const explicitPages = process.env.SPINA_KNOWLEDGE_PAGES?.trim();
+  const knowledge = registerKnowledgeTools(pi, 'data/distillation/spina.sqlite',
+    explicitPages || 'data/literature/working-knowledge-pages.jsonl', {automaticPages:!explicitPages});
+  registerKnowledgeTurns(pi, knowledge.discover);
   registerDistillationTools(pi);
   registerResearchTools(pi);
   registerInvestigationTools(pi);

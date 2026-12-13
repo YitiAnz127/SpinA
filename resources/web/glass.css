@@ -1,0 +1,103 @@
+/* Render a readable material before the lens arrives and on non-WebGL hosts. */
+:where(.glass) {
+  position: relative;
+  isolation: isolate;
+  --tint: rgb(255 255 255 / 50%);
+  --rim: rgb(255 255 255 / 88%);
+  --depth: 0 6px 17px -6px #24456e29, 0 2px 3px #21457811, 0 0 0 1px #34578012;
+  box-shadow: var(--depth);
+}
+:root[data-theme='dark'] .glass {
+  --tint: rgb(42 51 70 / 62%);
+  --rim: rgb(255 255 255 / 23%);
+  --depth: 0 8px 22px -8px #06112675, 0 2px 4px #03081835;
+}
+.glass::before, .glass::after, .glass-lens {
+  position: absolute;
+  pointer-events: none;
+  border-radius: inherit;
+  inset: 0;
+  z-index: -1;
+}
+.glass-lens {
+  display: block;
+  max-height: 100%;
+  max-width: 100%;
+}
+.glass:not([data-glass-ready])::before {
+  content: '';
+  background: var(--tint);
+  backdrop-filter: saturate(170%) blur(12px);
+  box-shadow: inset 0 1px 1px var(--rim), inset 0 0 0 1px var(--rim), inset 0 -2px 5px #536fa21a;
+}
+.glass::after {
+  content: '';
+  background:
+    radial-gradient(ellipse 105% 86% at 6% -27%, #ffffff24, transparent 83%),
+    linear-gradient(140deg, #ffffff0d, transparent 43% 73%, #dbf0ff0e);
+  box-shadow: inset 0 1px 1px var(--rim), inset 0 -1px 1px #496ca024;
+}
+.glass[data-glass-ready]::before {
+  content: ''; padding: 1px;
+  background: linear-gradient(140deg, #ffffffdd, #ffffff14 27%, transparent 54%, #e6f6ff4a 89%, #fff9);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+}
+.glass[data-glass=menu] {
+  --tint: color-mix(in srgb, var(--solid) 78%, transparent);
+  --depth: 0 18px 52px -12px #0d224841, 0 3px 12px #0d1d351c, 0 0 0 1px var(--line);
+}
+:root[data-theme='dark'] .glass[data-glass=menu] {
+  --tint: rgb(31 39 57 / 82%);
+  --depth: 0 24px 66px -13px #040916ab, 0 4px 12px #03061248, 0 0 0 1px #a2c5ff24;
+}
+#ask-bar.glass {
+  --tint: rgb(248 252 255 / 41%);
+  --depth: 0 14px 32px -9px #37568c44, 0 3px 7px #3651851a, 0 0 0 1px #4876be24;
+}
+:root[data-theme='dark'] #ask-bar.glass {
+  --tint: rgb(27 42 67 / 53%);
+  --depth: 0 13px 30px -9px #010614aa, 0 3px 7px #03091845, 0 0 0 1px #b2dcff29;
+}
+#ask-bar.glass::after {
+  background:
+    radial-gradient(ellipse 39% 70% at var(--glint,18%) -24%, #ffffff8f, transparent 81%),
+    radial-gradient(ellipse 60% 53% at calc(100% - var(--glint,18%)) 111%, #e3f8ff61, transparent 80%),
+    linear-gradient(107deg, #e0f4ff20, transparent 19% 75%, #ebe7ff21);
+  box-shadow: inset 0 1px 1px var(--rim), inset 0 -1px 2px #edfcff63,
+    inset 3px 0 5px #fff3, inset -3px 0 4px #d9e7ff3b;
+}
+#ask-bar.glass:not([data-glass-ready])::before {
+  backdrop-filter: saturate(165%) blur(4px);
+  box-shadow: inset 0 1px 1px #fffc, inset 0 -1px 1px #cfecff7d, inset 1px 0 3px #e9f6ff80, inset -1px 0 3px #fff6;
+}
+#ask-bar.glass:not([data-glass-ready]):hover::after { filter: brightness(1.1); }
+:root[data-glass-mode='frost'] .glass::before,
+:root[data-glass-mode='frost'] #ask-bar.glass::before {
+  background: color-mix(in srgb,var(--solid) 65%,transparent);
+  backdrop-filter: saturate(135%) blur(20px);
+  box-shadow: inset 0 1px 1px var(--rim), inset 0 0 0 1px var(--line);
+}
+:root[data-glass-mode='frost'] .glass::after,
+:root[data-glass-mode='frost'] #ask-bar.glass::after { opacity: .42; }
+:root[data-glass-mode='solid'] .glass {
+  background: var(--solid);
+  box-shadow: 0 0 0 1px var(--line);
+}
+:root[data-glass-mode='solid'] #ask-bar {
+  background: linear-gradient(165deg, light-dark(#fff,#39485f), var(--solid) 62%, light-dark(#edf3fc,#343f54));
+  box-shadow: 0 4px 13px #08143224, 0 0 0 1px var(--line), inset 0 1px 1px var(--rim);
+}
+:root[data-glass-mode='solid'] .glass[data-glass='menu'] { box-shadow: var(--depth); }
+:root[data-glass-mode='solid'] .glass::before,
+:root[data-glass-mode='solid'] .glass::after { content: none; }
+:root[data-glass-mode='solid'] #ask-bar.glass::before,
+:root[data-glass-mode='solid'] #ask-bar.glass::after { content: none; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .glass { background: var(--solid); outline: 1px solid var(--line); }
+  .glass::before, .glass::after { content: none !important; }
+}
+@media (forced-colors: active) {
+  .glass { border: 1px solid CanvasText; }
+  button[aria-pressed='true'], button[aria-current] { outline: 2px solid Highlight; }
+}

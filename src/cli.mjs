@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SOL_POLICY } from './model-policy.ts';
+import { selectedGptProfile } from './gpt-profile.mjs';
 
 export const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -10,6 +11,7 @@ export function buildLaunchOptions(args = [], env = process.env) {
   const packageRoot = resolve(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "..");
   const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
   const sessionDir = join(projectRoot, ".runtime", "sessions");
+  const profile = selectedGptProfile(projectRoot);
   const pdfSkill = join(projectRoot, 'src', 'skills', 'pdf-extraction', 'SKILL.md');
   const systemPrompt = readFileSync(join(projectRoot, "src", "system-prompt.md"), "utf8") + '\n\n' + readFileSync(pdfSkill, 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
 
@@ -33,7 +35,7 @@ export function buildLaunchOptions(args = [], env = process.env) {
     ],
     cwd: projectRoot,
     sessionDir,
-    env: { ...env },
+    env: { ...env, ...(profile && { PI_CODING_AGENT_DIR: profile }) },
   };
 }
 

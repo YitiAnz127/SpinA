@@ -1,0 +1,14 @@
+# Keep native desktop assets and the SQLite snapshot byte-identical on checkout.
+*.exe binary
+*.dll binary
+*.sqlite binary
+*.zip binary
+*.pdf binary
+
+# The desktop sources are shared by Node.js and WebView2.
+resources/**/*.mjs text eol=lf
+resources/**/*.js text eol=lf
+resources/**/*.css text eol=lf
+resources/**/*.html text eol=lf
+src/setup-desktop.mjs text eol=lf
+tests/desktop-*.test.mjs text eol=lf

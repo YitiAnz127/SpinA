@@ -1,39 +1,66 @@
-# data/（运行时数据）
+# 论文与知识库安装
 
-本目录存放你自己的论文与运行产物。仓库只跟踪三类内容：这份说明、`data/demo/`（只读演示快照及其说明）和 `.gitignore` 的放行规则；其余内容全部被排除。
+桌面版读取 `data/distillation/spina.sqlite`。源码树中的 `data/demo/spina.sqlite` 是另一个只读快照，仅供演示与回归测试。请从 [spina-data-20261213](https://github.com/YitiAnz127/SpinA/releases/tag/spina-data-20261213) 下载配套工作库、题录、原页快照、索引、正文 PDF 与补充材料。
 
-首次使用先创建目录：
+**原页覆盖范围**按工作库的论文编号与记录来源路径去重后有 412 组来源。发行时 285 组能与原件及页快照核对，覆盖 266 篇论文、3,355 页。另有 127 组来源涉及 126 篇论文，记录所指原件在整理时已缺失。仍可查阅已有结构化字段和短引文。额外收集的同主题文件不能自动替代这些来源。
+
+## 新安装
+
+1. 在项目中新建 `release-assets` 目录，将 6 个 `SpinA-data-*.zip`、`manifest.json`、`SHA256SUMS.txt` 和 `README-data.md` 下载到该目录。GitHub 自动生成的 Source code ZIP 仅包含代码、桌面程序和演示库。
+2. 关闭 SpinA，在新克隆的项目根目录执行以下 PowerShell 命令。已有工作库请先另行备份，并使用独立目录解压新数据。
 
 ```powershell
-New-Item -ItemType Directory -Force data\paper, data\literature | Out-Null
+$ErrorActionPreference = 'Stop'
+$bundle = (Resolve-Path -LiteralPath '.\release-assets').Path
+$manifest = Join-Path $bundle 'manifest.json'
+if (Test-Path -LiteralPath '.\data\distillation\spina.sqlite') { throw '已有工作库，请改用空白项目目录。' }
+$expected = 'eed053d6709d6cc26d22368201d647d2ff803c8b4ec8e31b745ce00a20681cf1'
+if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ne $expected) { throw '数据清单与本版本不符。' }
+$archives = (Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json).archives
+if (-not $archives) { throw '缺少数据分卷清单。' }
+foreach ($part in $archives) {
+    if ($part.name -notmatch '^SpinA-data-\d+\.zip$') { throw '分卷名称无效。' }
+    $zip = Join-Path $bundle $part.name
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash -ne $part.sha256) {
+        throw "请重新下载 $($part.name)"
+    }
+}
+foreach ($part in $archives) {
+    Expand-Archive -LiteralPath (Join-Path $bundle $part.name) -DestinationPath . -ErrorAction Stop
+}
+npm ci
+if ($LASTEXITCODE -ne 0) { throw '依赖安装未完成。' }
+npm run setup:desktop -- --verify-data "$manifest"
 ```
 
-```bash
-mkdir -p data/paper data/literature
-```
+3. 解压后应看到 `data/paper/`、`data/literature/` 和 `data/distillation/spina.sqlite`，避免出现 `data/data/` 两层目录。安装命令会逐文件校验大小和 SHA-256，再核对原页快照绑定的数据库摘要。通过后双击 `SpinA.exe`。
+
+如果已有自己的工作库，日常只运行 `npm run setup:desktop -- --check`。开始蒸馏或发布审核修订后，工作库的 SHA-256 可能与发行清单不同。请在「科研工具 → 项目操作 → 文献与索引」中重建问答原页快照。缺失原件、未完成提取的页面和样品绑定不明的片段仍需独立核对。
 
 ## 目录约定
 
-| 路径 | 用途 | 是否随仓库分发 |
+| 路径 | 用途 | 分发方式 |
 | --- | --- | --- |
-| `data/demo/spina.sqlite` | 仓库自带的只读演示知识库快照（140 确认 / 255 待核对 / 978 条任务）。`npm run demo` 直接只读打开，不需要复制。 | 是（唯一被跟踪的数据文件） |
-| `data/paper/` | 你合法获取的论文正文与 SI（PDF，单个不超过 50 MiB）。程序只读，不修改原文件。 | 否 |
-| `data/paper/.doi_index.json` | 可选。`{ "<doi>": { "file": "data/paper/<文件名>.pdf" } }`，用于按 DOI 自动定位论文；没有时按 DOI 命名规则在 `data/paper/` 内查找。 | 否 |
-| `data/literature/selected-500.jsonl` | 可选，仅批处理需要。每行一个 JSON：`{"paper_id":"SPINA-0001","doi":"10.xxxx/xxxx","title":"..."}`。单篇 `/distill` 不需要此文件。 | 否 |
-| `data/distillation/` | 程序自动创建：工作库 SQLite、逐任务运行目录、页图缓存、批处理队列与单实例锁。 | 否 |
-| `data/distillation/spina.sqlite` | 你的工作库。蒸馏、人工核对、批处理都写入这里，与演示库完全分离。 | 否 |
-| `data/research/research.sqlite` | 研究课题、冻结的预测、逐步取证、竞争假设修订和实测回填，以及材料身份、系列对照与计算规范。与制备记录分开保存。 | 否 |
-| `data/literature/local-pages.sqlite` | 已选择建立本地全文索引的正文和 SI 页文本、来源标识及文件摘要。支持从原件重建。 | 否 |
-| `data/structures/` | 可选。CIF/POSCAR 等结构文件，供计算准备读取；程序只读。 | 否 |
+| `data/demo/spina.sqlite` | 只读演示快照，`npm run demo` 直接打开。 | Git |
+| `data/distillation/spina.sqlite` | 桌面版和命令行共用的工作库，保存蒸馏、审核和批处理发布的结构化记录。 | Release |
+| `data/paper/` | 论文正文、SI 和 DOI 映射。导入附件后的内容副本位于 `desktop/` 子目录。 | Release 中的原件和映射，用户新增副本留在本机 |
+| `data/literature/selected-500.jsonl` | 原始候选题录，按行保存论文编号、DOI 和标题。 | Release |
+| `data/literature/new-500/` | 新增清单及其全文与补充材料。 | Release |
+| `data/literature/working-knowledge-pages.jsonl` | 按来源和物理页组织的页内文字，绑定工作库摘要。 | Release |
+| `data/literature/local-pages.sqlite` | 单独建立的本地全文索引，仅覆盖已索引文档。 | Release |
+| `data/replay/K2CO3-all.csv` | 历史实验回放输入，来源见 [README](../README.md#自主科研)。 | Release |
+| `data/distillation/runs/`、`pages/`、`batch/` | 逐任务产物、页图缓存、批处理队列和锁。 | 本机生成 |
+| `data/research/research.sqlite` | 课题、预测、研究证据、假设修订和测量结果。 | 本机生成 |
+| `data/structures/` | 可选的 CIF、POSCAR 等计算输入。 | 自行提供 |
 
 ## 演示库与工作库
 
 - `data/demo/spina.sqlite` 只读。`npm run demo`、`npm run doctor` 都只读取它，不会覆盖工作库。
-- 想把演示库当作工作库起点时，显式复制一次：先 `npm run backup`，再 `Copy-Item data\demo\spina.sqlite data\distillation\spina.sqlite`。
+- 发行工作库按论文编号去重并优先采用确认版，共 392 篇论文、1,560 个样品。演示库按相同口径有 391 篇论文、1,558 个样品。原件数、已经入库的论文数和有可读原页的论文数分别统计。
 - 演示库的生成时间、计数来源与重建方式见 `data/demo/README.md`。
 
 ## 提醒
 
-- 不要把出版商版权 PDF、第三方全文或抓取凭据提交进仓库。除 `data/demo/` 外，`data/` 已在 `.gitignore` 中排除。
+- 发行资产按版本提供。请遵守各来源的授权范围，勿将个人登录配置、抓取凭据、临时运行文件或本机新增资料混入数据包。
 - 页图缓存位于 `data/distillation/pages/`，按来源路径与 PDF 内容摘要隔离，可从原 PDF 重新生成。
 - 备份包写到 `backups/`，导出写到 `exports/`，两者都不进版本库。

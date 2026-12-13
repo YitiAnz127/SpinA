@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>SpinA</title>
+  <defs>
+    <linearGradient id="inside" x1="21" y1="33" x2="100" y2="97" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#829cff"/><stop offset=".22" stop-color="#132dba"/><stop offset=".49" stop-color="#0d7ffe"/>
+      <stop offset=".78" stop-color="#2227b5"/><stop offset="1" stop-color="#698aff"/>
+    </linearGradient>
+    <linearGradient id="top" x1="25" y1="50" x2="92" y2="14" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#135af3"/><stop offset=".28" stop-color="#129dff"/><stop offset=".6" stop-color="#48daff"/>
+      <stop offset=".82" stop-color="#8bebff"/><stop offset="1" stop-color="#bbfffc"/>
+    </linearGradient>
+    <linearGradient id="lower" x1="27" y1="112" x2="103" y2="73" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5967ff"/><stop offset=".25" stop-color="#2145ed"/><stop offset=".55" stop-color="#1083ff"/>
+      <stop offset=".81" stop-color="#16beff"/><stop offset="1" stop-color="#a1f4ff"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="21" y1="46" x2="105" y2="84" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1069fc"/><stop offset=".24" stop-color="#75eaff"/><stop offset=".46" stop-color="#4dbfff"/>
+      <stop offset=".79" stop-color="#534cf4"/><stop offset="1" stop-color="#182dda"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="white" stop-opacity=".08"/><stop offset=".52" stop-color="white" stop-opacity=".78"/>
+      <stop offset="1" stop-color="#e0fdff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#inside)" d="M20 53C15 31 42 21 67 18L107 17C111 25 104 37 89 41L46 51L84 71C107 72 113 88 100 97C78 113 29 125 21 111C17 103 25 91 39 87L82 77C69 72 26 74 20 53Z"/>
+  <path fill="url(#top)" d="M21 55C13 37 27 19 51 12C70 6 93 7 104 13C110 16 110 22 105 28C100 34 89 37 67 40C42 43 25 47 21 55Z"/>
+  <path fill="#056ce2" opacity=".42" d="M21 55C26 25 91 41 107 18C110 31 95 36 67 40C41 43 25 47 21 55Z"/>
+  <path stroke="url(#shine)" stroke-width="1.5" d="M21 51C19 29 44 11 83 10M23 51C41 36 88 43 105 25"/>
+  <path fill="url(#lower)" d="M107 73C115 91 101 109 77 116C58 122 35 121 24 115C18 112 18 106 23 100C28 94 39 91 61 88C86 85 103 81 107 73Z"/>
+  <path fill="#1534cd" opacity=".48" d="M21 110C23 96 52 97 73 91C93 86 102 82 107 73C102 81 84 85 61 88C30 92 18 98 21 110Z"/>
+  <path fill="url(#flow)" d="M19 48C20 61 38 68 58 73C83 79 108 82 103 96C116 76 107 61 78 54C55 48 29 47 25 35C21 38 19 44 19 48Z"/>
+  <path fill="url(#shine)" opacity=".77" d="M20 46C25 67 105 60 106 90C111 64 27 58 25 35C21 38 20 42 20 46Z"/>
+  <path stroke="white" opacity=".5" stroke-width="1.1" d="M24 37C32 52 91 49 103 68M27 114C57 122 91 111 102 97M27 100C43 91 80 92 93 82"/>
+</svg>

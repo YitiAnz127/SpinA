@@ -6,7 +6,35 @@ SpinA 是一个**尖晶石制备与科研工作台**。可以按金属和工艺�
 
 给定论文 PDF，SpinA 逐页提取文字、表格与页图，整理目标相、样品分支、原料和工艺条件，由独立模型核验后写入本地知识库。全文检索可使用本地 SQLite 页索引或连接 WeKnora，用于回查论文正文和补充材料（SI）中的表格、图注和原文论述。
 
-## 先用起来
+## Windows 桌面版
+
+首次安装请准备 Windows x64、[Node.js 24 x64](https://nodejs.org/en/download)、[.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。已有完整安装可直接双击项目根目录的 `SpinA.exe`。
+
+1. 下载代码，或执行 `git clone https://github.com/YitiAnz127/SpinA.git`。
+2. 在项目根目录新建 `release-assets`，从 [论文与工作库发行页](https://github.com/YitiAnz127/SpinA/releases/tag/spina-data-20261213) 下载 6 个 `SpinA-data-*.zip`、`manifest.json`、`SHA256SUMS.txt` 和 `README-data.md` 放入其中。ZIP 和解压后的数据合计约 6.5 GB，另需为程序、依赖和运行产物预留空间。
+3. 在新项目根目录按 [数据安装说明](data/README.md#新安装) 校验并解压，执行 `npm ci` 和 `npm run setup:desktop -- --verify-data .\release-assets\manifest.json`。完成后双击 `SpinA.exe`。已有工作库请先备份，切勿覆盖。
+
+安装脚本核对每个数据文件的长度和 SHA-256，检查桌面程序与依赖，并在缺少 `node.exe` 时从本机 Node.js 安装目录复制运行时。日常检查用 `npm run setup:desktop -- --check`，不会覆盖已有文件。原生窗口依赖同目录的 DLL、`resources/`、`src/`、`node_modules/` 和 `data/`，移动时请保留整套目录。
+
+### 桌面工作流
+
+- **文献库和科研工具**直接读取 `data/distillation/spina.sqlite`。在「科研工具 → 证据检索」中输入研究问题、化学式、单步条件或路线约束，无需登录。点击结果可核对样品、工序、库存引文和原页文字。工作库缺失时会提示恢复。
+- **研究任务**可从指定论文或材料出发，保存课题、预测和测量记录。「科研工具 → 项目操作」提供论文导入与蒸馏、批处理、审核、研究分析、历史回放、导出和备份。模型请求会消耗服务商额度，请先确认数据去向和费用。
+- **设置 → 模型与服务**管理服务连接和新对话的默认模型。输入框旁的选择器切换当前对话模型。操作前请核对连接名称、接收方与计费方式。
+- **原版 Pi 会话、论文蒸馏和核验**沿用各自的项目配置。普通对话切换服务商不会替换 Pi 的授权或核验模型。桌面连接和附件保存在 Windows 当前用户的本机目录，新增模型凭据使用 Windows DPAPI 加密。不要把本机配置和授权文件放入数据包。
+
+### 添加模型服务
+
+| 连接 | 认证与配置 |
+| --- | --- |
+| OpenAI | 保留原有 ChatGPT 账号和套餐授权，也可使用单独计费的 OpenAI API Key。 |
+| OpenRouter | 可选择浏览器授权或 API Key。消息和所需证据经 OpenRouter 发送至所选模型提供方，消耗 OpenRouter 余额。 |
+| DeepSeek、千问（阿里云百炼）、Google Gemini、Anthropic Claude、Kimi、智谱 GLM | 使用各自平台的 API Key。请按实际账号权限选择模型和服务区域。 |
+| 自定义 OpenAI 兼容接口 | 填写兼容 Chat Completions 的服务根地址和模型 ID。远程接口须使用 HTTPS，本机回环地址可使用 HTTP 并允许留空密钥。 |
+
+点击「添加服务」，填入连接名称、授权信息和模型 ID。可通过「获取模型」筛选列表，也可手动填写。OpenRouter 浏览器授权完成后，从「管理」进入模型配置。新增连接未经工具验证时仅支持普通文本对话。点击「测试连接」会向所选服务发送最多两次简短示例请求，不含项目资料，可能计费。通过完整工具调用测试并保存后，该模型才能在问答中检索工作库、读取本轮所选附件。更换密钥或模型后请重新测试。更换服务地址时请新建连接。
+
+## 命令行快速体验
 
 在项目目录使用 Node.js 22.19 或更新版本。第一次可以先从演示库筛选样品，再按命令输出展开记录和反查证据。
 
@@ -87,6 +115,8 @@ npm start
 启动时不会加载其他全局／项目扩展、skill、prompt template、AGENTS.md 或 MCP；只加载本项目的 `src/spina.ts` 与 `src/skills/pdf-extraction/SKILL.md`。模型会话历史保存在项目的 `.runtime/sessions/`。
 
 ## 环境诊断
+
+GPT 默认使用 `openai-codex/gpt-6.1-sol`。如需让 SpinA 使用这台电脑当前 Codex CLI 的 ChatGPT 账号，运行 `npm run auth:gpt -- login`，并在官方 OpenAI 页面选择该账号。授权完成后，SpinA 按登录邮箱核对身份，匹配成功才启用独立的 Pi 登录配置。可用 `npm run auth:gpt -- status` 检查两边是否一致；浏览器回调不可用时可使用 `login --device`。授权由 Pi 在用户目录中保存，项目只记录所选配置名。重新启动 SpinA 后，问答、批处理核验与环境诊断将读取同一配置。
 
 ```powershell
 npm run doctor                        # 只读浏览场景（默认）
@@ -279,6 +309,10 @@ npm run batch -- --recover    # 对照数据库终态重排队列（不调用模
 恢复规则：数据库里已提交的发布记录优先于队列行，已发布论文会转为 `already_published`，不会重复扣费；中断的 `running/claimed` 回到 `pending` 并保留 `run_id`，已完成阶段的调用缓存仍可复用；等待窗口已过的 `waiting_for_*` 重新排队，未过期的保留。`--check-only` / `--repair-existing` 会重跑指定论文，不受“已发布即跳过”影响。
 
 ## 从研究问题寻找论文和证据
+
+在 `npm start` 中可以直接问「比较泡沫镍上直接生长和硅模板制备的钴铁尖晶石，两条路线分别用怎样的热处理条件？」领域知识问题会先按原问题检索工作库；GPT 可追加搜索并通过 `trace_knowledge_evidence` 展开命中的样品、工序、每项条件的短引文及物理页。默认原页快照为 `data/literature/working-knowledge-pages.jsonl`，缺失或过期时先返回库存证据并提示重建。要生成工作库的快照，把下例数据库换为 `data/distillation/spina.sqlite`，并将输出指定为上述工作快照路径。
+
+“先找……再找……”会按研究对象分别检索。分目标结果列出每侧实际返回的证据编号，GPT 可以针对缺的一侧补查。要求独立研究时，会优先为各侧分配不同 DOI。引用展开时还会检查当前正文与 SI 文件的摘要。文件缺失、内容变化和未绑定摘要均单独标记，便于区分库存引文与本机当前原件。
 
 可以直接用材料、工艺或实验现象提问。检索会返回不同论文中的样品、所匹配的步骤或 PDF 原页片段，以及各自的文件编号和物理页码。下例使用随项目分发的演示库，无需模型密钥。
 
@@ -559,12 +593,13 @@ npm run eval:score -- --results results/run-1.json # 输出汇总（Markdown 或
 
 ## 数据与产物
 
-仓库跟踪的文件只有代码、文档、测试和**演示库** `data/demo/spina.sqlite`（约 13.75 MB）。其余 `data/` 内容由使用者自备，已在 `.gitignore` 中排除；`data/README.md` 与 `data/demo/README.md` 说明了目录约定与演示库来源。
+Git 源码树包含命令行与桌面程序、文档、测试和只读演示库 `data/demo/spina.sqlite`。论文原件和实际工作库由同仓库的 [GitHub Release](https://github.com/YitiAnz127/SpinA/releases/tag/spina-data-20261213) 分卷提供。目录和校验方式见 [data/README.md](data/README.md)。
 
 | 路径 | 内容 |
 | --- | --- |
 | `data/demo/spina.sqlite` | 随仓库分发的只读演示快照，`npm run demo` 直接读取，不需要复制。 |
-| `data/paper/` | 原始正文与 SI。程序只读，不修改。 |
+| `data/paper/` | 论文正文与 SI。导入附件会创建按内容摘要命名的副本，保留原文件。 |
+| `data/literature/working-knowledge-pages.jsonl` | 与工作库 SHA-256 绑定的原页文字快照，供跨论文检索与引用核对。 |
 | `data/literature/selected-500.jsonl` | 可选，批处理清单。 |
 | `data/distillation/spina.sqlite` | 工作库：已发布的结构化实验、修订号、任务状态、人工审核记录。不复制全文、不保存向量。 |
 | `data/distillation/runs/<run_id>/record.json` | 单次任务的精简交付：论文、来源、样品（目标相与可匹配金属、原料、步骤与条件、页码、问题说明）。草稿、核验与程序检查另存同目录。 |
@@ -577,14 +612,7 @@ npm run eval:score -- --results results/run-1.json # 输出汇总（Markdown 或
 
 `data/demo/spina.sqlite` 是一份生成好的知识库快照：140 篇确认入库、255 篇待核对、978 条任务状态。`npm run demo` 以只读方式打开它，不调用模型、不读取 PDF、不写入工作库；没有 DeepSeek 密钥或 ChatGPT 订阅时仍可使用。
 
-想把它作为自己的工作库继续检索，可显式复制一次（会覆盖现有工作库，请先备份）：
-
-```powershell
-npm run backup
-Copy-Item data\demo\spina.sqlite data\distillation\spina.sqlite
-```
-
-库内是结构化制备信息、DOI 题录、证据页码与用于核对的短引文，以及生成时的来源文件相对路径（仅路径，不含 PDF 内容）。想换成自己的语料时，删除工作库重新蒸馏即可。演示库的生成时间、计数来源与重建方式见 `data/demo/README.md`。
+桌面版单独使用发行包中的工作库。演示库只包含结构化制备信息、DOI 题录、证据页码、短引文和原文件相对路径。其生成时间、计数来源与重建方式见 [data/demo/README.md](data/demo/README.md)。
 
 ## 领域工具
 
@@ -738,6 +766,10 @@ npm run demo    # 只读演示
 
 | 文件 | 职责 |
 | --- | --- |
+| `SpinA.exe`、`SpinA.dll` | Windows 桌面宿主，加载 WebView2 并通过私有管道调用本地 Node.js。当前仓库提供已编译的宿主，未包含对应 C# 工程。 |
+| `resources/web/` | 桌面页面、会话、科研工具、模型配置和主题效果。 |
+| `resources/src/` | 桌面请求、模型适配、登录、任务队列和原版 Pi 桥接，共用根目录 `src/` 的研究逻辑。 |
+| `src/setup-desktop.mjs` | 桌面安装、运行依赖和已解压数据校验。 |
 | `src/cli.mjs` | 固定项目工作目录，启动本地 Pi，配置加载范围与会话目录。 |
 | `src/doctor.mjs` | 分场景环境诊断：Node、数据库、查询自检、PDF/OCR、模型认证；联网需显式开启。 |
 | `src/demo.mjs` | 只读打开演示库，提供金属检索、条件筛选、样品展开与证据反查。 |
@@ -791,8 +823,8 @@ npm run demo    # 只读演示
 
 ## 许可与合规
 
-MIT License，见 `LICENSE`。
+本项目源码采用 [MIT License](LICENSE)。第三方组件和数据各自适用原有许可。桌面前端的第三方声明见 [NOTICES.txt](resources/web/vendor/NOTICES.txt)，WebView2 组件版本和许可见 [Microsoft.Web.WebView2 1.0.2535.41](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2535.41)。本版 `SpinA.exe` 与 `SpinA.dll` 没有代码签名，安装脚本会核对本版本随附二进制文件的 SHA-256。
 
-- 仓库不包含任何论文全文、出版商页面或抓取凭据；`data/` 除 `data/README.md` 与只读演示库 `data/demo/spina.sqlite`（仅结构化记录、题录、页码与短引文）外均被 `.gitignore` 排除。
+- 论文及工作库通过发行资产单独分发。发布清单只覆盖指定数据文件，账号凭据、运行日志、缓存、私人配置和模型权重不随包分发。
 - 使用者需自行确保所处理 PDF 的获取方式合法，并遵守出版商的文本与数据挖掘条款。
 - 结构化结果可能包含论文摘录与原文表述，对外发布前请自行核对版权与引用规范。

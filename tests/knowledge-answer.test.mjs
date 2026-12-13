@@ -24,6 +24,14 @@ test('audits grouped citations without claiming per-sample attribution',()=>{
   assert.equal(r.clauses[0].issues[0].kind,'quantity_not_visible_at_tag');
 });
 
+test('work library NEW identifiers are valid page tags, not material names',()=>{
+  const packet = [{...hits[0],paper_id:'NEW-0157'}];
+  const result = auditKnowledgeAnswer('核对 NEW-0157','NEW-0157 的保温时间为 2 h [NEW-0157|src_1|p5]',packet);
+  assert.equal(result.checked_tags,1);
+  assert.equal(result.flagged_groups,0);
+  assert.equal(auditKnowledgeAnswer('核对时长','1 h [NEW-0157|src_1|p6]',packet).clauses[0].issues[0].kind,'page_not_shown');
+});
+
 test('a rate or approximate quantity does not support an exact endpoint of the same magnitude',()=>{
   const evidence=[{...hits[0],quote:'Scanned at 20 mV/s after heating to about 350 °C.'}];
   const r=auditKnowledgeAnswer('核对电位和温度','20 mV 与 350 °C [SPINA-0206|src_1|p5]',evidence);

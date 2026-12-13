@@ -1,0 +1,127 @@
+.history { min-height: 0; overflow: auto; flex: 1; padding: 0 2px 12px; }
+.history h2 {
+  font-size: 12px; font-weight: 540; color: var(--muted);
+  padding: 0 10px; margin: 15px 0 7px;
+}
+.history-empty { color: var(--muted); font-size: 12px; margin: 12px 10px; line-height: 1.65; }
+.history-row { display: flex; align-items: center; border-radius: 11px; color: var(--ink); position: relative; }
+.history-row:has([aria-current]) { color: var(--blue); background: var(--selected); }
+.history-row:is(:hover,:focus-within,:has([aria-expanded='true'])) { background: var(--hover); }
+.history-open {
+  display: flex; align-items: center; width: 100%; min-width: 0; flex: 1; font-size: 13px; gap: 9px;
+  padding: 10px; text-align: left; border-radius: 10px;
+}
+.history-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-open svg { width: 15px; height: 15px; opacity: .8; }
+.history-more {
+  width: 30px; height: 30px; margin-right: 3px; display: grid; flex: none; place-items: center;
+  opacity: 0; border-radius: 9px;
+}
+.history-row:is(:focus-within,:hover) .history-more, .history-more[aria-expanded=true] { opacity: 1; }
+.history-more:is(:hover,[aria-expanded=true]) { background: var(--hover); }
+@media (hover: none) { .history-more { opacity: 1; } }
+#topic-menu {
+  position: fixed; z-index: 40; padding: 6px; width: 184px; border-radius: 18px;
+  --depth: 0 8px 36px -4px #0e274433, 0 2px 6px #0d1d351a, 0 0 0 1px var(--line);
+  --tint: var(--panel);
+  animation: menu-show 175ms cubic-bezier(.19,.82,.23,1);
+}
+@keyframes menu-show { from { opacity: .25; transform: scale(.82); } }
+.menu-item {
+  width: 100%; border-radius: 11px; display: flex; align-items: center; text-align: left; gap: 12px;
+  font-size: 14px; padding: 10px 13px;
+}
+.menu-item svg { width: 16px; height: 16px; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--selected); color: var(--blue); outline: none; }
+#rename-dialog {
+  border: 1px solid var(--line); background: var(--solid); color: var(--ink);
+  width: min(390px, 90vw); border-radius: 24px; padding: 23px; box-shadow: 0 12px 60px #13234033;
+}
+#rename-dialog::backdrop { background: #101e363a; backdrop-filter: blur(4px); }
+#rename-dialog h2 { margin: 0 0 18px; font-size: 18px; }
+#rename-dialog input {
+  width: 100%; background: var(--soft); color: var(--ink); padding: 11px; border: 1px solid var(--line);
+  border-radius: 11px; font-size: 14px; margin-bottom: 14px;
+}
+#rename-dialog form > div { display: flex; gap: 9px; justify-content: end; margin-top: 6px; }
+#rename-dialog button {
+  background: var(--soft); border-radius: 19px; padding: 8px 18px; font-size: 14px;
+}
+#rename-dialog button[type=submit] { background: #1666d3; color: white; }
+.archive-heading, .history-clear-row, .archive-actions, .removal-actions {
+  display: flex; align-items: center; gap: .55rem;
+}
+.archive-heading, .history-clear-row { justify-content: space-between; flex-wrap: wrap; }
+.archive-heading { margin-bottom: .9rem; }
+.archive-heading h2 { display: flex; align-items: center; margin: 0; }
+.archive-heading h2:focus { outline: none; }
+.archive-count {
+  font-size: 13px; font-weight: 560; color: var(--muted);
+  border-radius: 16px; background: var(--hover); padding: 3px 9px; margin-left: 9px;
+}
+.archive-filter {
+  display: flex; align-items: center; gap: 9px; background: var(--hover);
+  color: var(--muted); border-radius: 14px; padding: 0 14px;
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 4px #17284f08;
+}
+.archive-filter:focus-within { outline: 2px solid var(--blue); outline-offset: 1px; }
+.sv-content input.archive-search {
+  flex: 1; min-width: 0; border: 0; height: 42px; background: transparent; color: var(--ink); font-size: 14px; padding: 0;
+}
+.sv-content input.archive-search:focus-visible { outline: 0; }
+.sv-content .archive-list { margin-top: .65rem; border: 0; max-height: min(48vh, 424px); overflow: auto; }
+.archive-list li { padding-inline: .3rem; }
+.archive-list .sv-file { gap: 12px; }
+.archive-actions { flex: none; }
+.history-clear-row { padding: 1.35rem .3rem; gap: 12px; }
+.sv-content :is(.archive-clear, .archive-restore, .archive-delete, .history-clear), .removal-actions button {
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center;
+  height: 35px; padding: 0 12px; font-size: 13px; line-height: 1; font-weight: 510; white-space: nowrap;
+  border-radius: 20px; transition: background .15s, transform .15s, box-shadow .15s;
+}
+.sv-content :is(.archive-clear,.archive-actions) svg { width: 16px; height: 16px; }
+.archive-restore, .removal-cancel {
+  color: var(--ink); background: color-mix(in srgb, var(--solid) 55%, transparent);
+  box-shadow: inset 0 1px 1px #ffffff29, 0 0 0 1px var(--line), 0 2px 6px #1b253909;
+}
+.archive-restore:hover, .removal-cancel:hover { background: var(--selected); color: var(--blue); }
+:root { --danger: light-dark(#bf2932, #ff908d); }
+.archive-clear, .archive-delete, .history-clear, .removal-error { color: var(--danger); }
+.archive-clear, .history-clear { background: color-mix(in srgb,var(--danger) 8%,transparent); }
+.archive-delete:hover, .archive-clear:hover, .history-clear:hover { background: color-mix(in srgb,var(--danger) 15%,transparent); }
+:is(.archive-actions, .archive-heading, .history-clear-row, .removal-actions) button:active { transform: scale(.965); }
+.removal-dialog {
+  border: 1px solid var(--line); color: var(--ink); border-radius: 27px; padding: 25px;
+  background: color-mix(in srgb, var(--solid) 90%, transparent);
+  box-shadow: 0 24px 82px -16px #04102657, 0 6px 22px #03081b21, inset 0 1px 1px #fff4;
+  backdrop-filter: saturate(150%) blur(25px); width: min(420px, calc(100vw - 30px));
+  max-height: calc(100dvh - 30px); overflow: auto;
+}
+.removal-dialog[open] { animation: menu-show .16s cubic-bezier(.2,.8,.25,1); }
+.removal-dialog::backdrop { background: rgb(5 13 29 / 32%); backdrop-filter: blur(6px); }
+.removal-icon {
+  display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 15px;
+  color: var(--danger); border-radius: 50%; background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+.removal-icon svg { width: 22px; height: 22px; }
+.removal-dialog h2 { font-size: 19px; margin-bottom: 9px; }
+.removal-description, .removal-error { overflow-wrap: anywhere; display: grid; gap: 7px; font-size: 14px; line-height: 1.6; }
+.removal-description p:last-child { color: var(--muted); }
+.removal-error:not(:empty) { margin-top: 10px; }
+.removal-actions { margin-top: 22px; justify-content: end; gap: 12px; flex-wrap: wrap; }
+.removal-actions button { min-width: 88px; padding-inline: 16px; height: 38px; font-size: 14px; }
+.removal-confirm { background: #cb3036; color: white; box-shadow: inset 0 1px 1px #fff4; }
+.removal-confirm:hover { background: #b71f2d; }
+:root[data-glass-mode=solid] .removal-dialog { background: var(--solid); backdrop-filter: none; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .removal-dialog { background: var(--solid); backdrop-filter: none; }
+  .removal-dialog::backdrop { backdrop-filter: none; }
+}
+@media (max-width: 575px) {
+  .archive-list .sv-file { flex-wrap: wrap; padding-inline: 3px; }
+  .archive-actions { margin-left: auto; }
+  .sv-content .archive-heading h2 { font-size: 16px; }
+  .sv-content :is(.archive-clear, .archive-restore, .archive-delete, .history-clear) { padding-inline: 10px; }
+  .removal-dialog { padding: 18px; }
+  .removal-actions button { min-width: 68px; }
+}

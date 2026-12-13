@@ -106,7 +106,12 @@ def main():
     try:
         if frozen_digest(database) != database_digest:
             raise ValueError("Database changed while building page snapshot.")
-        os.link(temporary, output)
+        # Windows rename fails if the destination exists and also works on volumes
+        # where the user cannot create hard links.
+        if os.name == "nt":
+            temporary.rename(output)
+        else:
+            os.link(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     print(json.dumps({**header, "attachment_count": len(attachments), "included_papers": len(included),

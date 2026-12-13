@@ -4,14 +4,14 @@ export interface VisibleEvidence {
   evidence_id?: string; paper_id: string; source_id: string; page: number; quote: string;
   sample?: string | null; sample_id?: string | null;
 }
-const locator = String.raw`(SPINA-\d+)\s*\|\s*(src_\d+)\s*\|\s*p(\d+)`;
+const locator = String.raw`((?:SPINA|NEW)-\d+)\s*\|\s*(src_\d+)\s*\|\s*p(\d+)`;
 const brackets = new RegExp(`\\[\\s*${locator}(?:\\s*[,;，；、]\\s*${locator})*\\s*\\]`,'gi');
 const key = (p:string,s:string,n:number) => `${p.toUpperCase()}|${s.toLowerCase()}|p${n}`;
 const norm = (s:string) => s.normalize('NFKC').replace(/[−–]/g,'-');
 const materialId = /[A-Za-z0-9][A-Za-z0-9@/_-]*/g;
 function materialNames(text:string) {
   const tokens = (norm(text).match(materialId) ?? []).map(s=>s.replace(/^[-_/]+|[-_/]+$/g,''));
-  return [...new Set(tokens.filter(s=> /\d/.test(s) && (s.match(/[A-Z]/g)?.length ?? 0)>=2 && !/^SPINA-/i.test(s)))];
+  return [...new Set(tokens.filter(s=> /\d/.test(s) && (s.match(/[A-Z]/g)?.length ?? 0)>=2 && !/^(?:SPINA|NEW)-/i.test(s)))];
 }
 
 /** Local comparison to the packet actually shown; no lookup of additional pages or ground truth. */

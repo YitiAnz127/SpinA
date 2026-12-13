@@ -26,3 +26,15 @@ test('page lookup preserves the exact attachment, page number and original subst
   await writeFile(file, serialized + '\n' + JSON.stringify(si));
   await assert.rejects(loadKnowledgePages(file), /重复/);
 });
+
+test('a phrase across a fixed window boundary outranks scattered introductory terms',()=>{
+  const sentence='The NF was annealed to 300 \u000e C in a static argon environment for 1 h.';
+  const text='The temperature and atmosphere methods for the argon process. '.repeat(16).padEnd(1380,' ') +
+    sentence + ' Background of this material. '.repeat(50);
+  const row={paper_id:'demo',source_id:'src_1',page:2,source_kind:'body',path:'demo.pdf',sha256:'1'.repeat(64),text};
+  const snapshot={bySource:new Map([[JSON.stringify(['demo','src_1']),new Map([[2,row]])]])};
+  const result=readKnowledgePage(snapshot,{paper_id:'demo',source_id:'src_1',page:2,
+    query:'The NF was annealed to 300 °C in a static argon environment for 1 h.'});
+  assert.ok(result.text.includes(sentence));
+  assert.equal(result.text,text.slice(result.text_offset,result.text_offset+1400));
+});

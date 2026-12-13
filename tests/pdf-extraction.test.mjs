@@ -66,6 +66,10 @@ test('native page-reading tool returns paginated text and structured tables with
   assert.equal(result.details.pages[0].number, 2);
   assert.match(result.details.pages[0].text, /500 C/);
   assert.ok(result.content.some(block => block.type === 'image'));
+  const textOnly = await tools.get('read_paper_pages').execute('text', {...input,include_images:false}, undefined, undefined, ctx);
+  assert.equal(textOnly.details.pages[0].number,2);
+  assert.equal(textOnly.details.pages[0].text,result.details.pages[0].text);
+  assert.ok(textOnly.content.every(block=>block.type==='text'));
   await assert.rejects(tools.get('read_paper_pages').execute('bad', { ...input, first_page: 3, last_page: 3 }, undefined, undefined, ctx), /页码/);
   const si = await tools.get('read_paper_pages').execute('si', { path: 'data/paper/numbered-si.pdf' }, undefined, undefined, ctx);
   assert.equal(si.details.source.kind, 'si');

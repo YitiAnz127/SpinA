@@ -1,4 +1,5 @@
 import { mkdir, readFile } from 'node:fs/promises';
+import { gptRuntimePaths } from './gpt-profile.mjs';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -229,7 +230,7 @@ for (const paper of selectedPapers) if (!queue.some(item => item.paper_id === pa
 const workItems = queue.filter(item => context.papers.has(item.paper_id));
 queueSelectedForRetry(workItems, Boolean(onlyIds), checkOnly);
 await save('queue.json', queue);
-const registry = new ModelRegistry(await ModelRuntime.create({ modelsStorePath: resolve(root, '.runtime/model-store.json') }));
+const registry = new ModelRegistry(await ModelRuntime.create({ ...gptRuntimePaths(root), modelsStorePath: resolve(root, '.runtime/model-store.json') }));
 const model = registry.find(SOL_POLICY.provider, SOL_POLICY.model);
 const verifierLabel = SOL_LABEL;
 if (!distillOnly && (!model || !registry.hasConfiguredAuth(model))) throw Error('请先在SpinA完成ChatGPT OAuth登录');
