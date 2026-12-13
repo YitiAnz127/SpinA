@@ -18,23 +18,33 @@ function crypt(bytes, protect) {
     const exe = resolve(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const script = [
       "$ErrorActionPreference = 'Stop'",
-      'Add-Type -AssemblyName System.Security',
-      '$buffer = New-Object System.IO.MemoryStream',
-      '[Console]::OpenStandardInput().CopyTo($buffer)',
+      // Load the framework assembly without module discovery or a compiler.
+      "[void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')",
+      // Read one framed payload. Waiting for pipe EOF can stall when another
+      // Windows process has inherited a copy of the writer's handle.
+      '$reader = [IO.BinaryReader]::new([Console]::OpenStandardInput())',
+      '$length = $reader.ReadInt32()',
+      'if ($length -le 0 -or $length -gt 4259840) { exit 2 }',
+      '$inputBytes = $reader.ReadBytes($length)',
+      'if ($inputBytes.Length -ne $length) { exit 3 }',
       "$purpose = [Text.Encoding]::UTF8.GetBytes('SpinA.Desktop.ModelProviders.v1')",
       '$scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser',
-      '$result = [System.Security.Cryptography.ProtectedData]::' + (protect ? 'Protect' : 'Unprotect') + '($buffer.ToArray(), $purpose, $scope)',
+      '$result = [System.Security.Cryptography.ProtectedData]::' + (protect ? 'Protect' : 'Unprotect') + '($inputBytes, $purpose, $scope)',
       '[Console]::OpenStandardOutput().Write($result, 0, $result.Length)',
     ].join('\n');
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       /^(SystemRoot|SystemDrive|windir|USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|ProgramFiles|ProgramData)$/i.test(key)));
     const child = execFile(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-      { env, windowsHide: true, encoding: 'buffer', timeout: 15000, maxBuffer: limit + 65536 },
+      { env, windowsHide: true, encoding: 'buffer', timeout: 45000, maxBuffer: limit + 65536 },
       (error, output) => {
+        if (error?.killed) return reject(new Error('Windows 密钥保护服务超时，本机配置未更改。'));
         if (error || !output?.length) return failed();
         accept(output);
       });
     child.stdin?.on('error', failed);
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(bytes.length);
+    child.stdin?.write(header);
     child.stdin?.end(bytes);
   });
 }

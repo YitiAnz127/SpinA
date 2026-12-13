@@ -21,7 +21,7 @@ test('malformed provider state is never silently replaced with fresh defaults', 
 });
 
 test('Windows DPAPI round trip encrypts all settings and rejects changed ciphertext',
-  { skip:process.platform !== 'win32', timeout:30000 }, async t => {
+  { skip:process.platform !== 'win32', timeout:120000 }, async t => {
   const {root, file, vault} = await temporaryVault(t);
   const settings = {connections: [{name:'测试-provider-一', apiKey:'local-only-dpapi-test-value', address:'https://api.example.invalid/v1'}]};
   assert.equal(await vault.read(), null);
@@ -31,6 +31,10 @@ test('Windows DPAPI round trip encrypts all settings and rejects changed ciphert
   for (const value of Object.values(settings.connections[0])) assert.equal(first.includes(value), false);
   const second = createDesktopVault(root);
   assert.deepEqual(await second.read(),settings);
+  // Exceed the normal pipe buffer so reading only one chunk cannot pass.
+  const large = {...settings,blob:'汉'.repeat(65536)};
+  await vault.write(large);
+  assert.deepEqual(await vault.read(),large);
   await Promise.all([vault.write({connections: []}), vault.write(settings)]);
   assert.deepEqual(await vault.read(),settings);
   assert.equal(first.equals(await readFile(file)),false);
