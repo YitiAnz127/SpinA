@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { run, runJson } from './helpers/cli.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, normalize } from 'node:path';
+import { pythonInfo } from '../src/python-info.mjs';
+
+test('PDF setup and diagnostics preserve Chinese paths when Python stdout uses a non-UTF8 encoding', async t => {
+  const command = process.platform === 'win32' ? 'python' : 'python3';
+  if (spawnSync(command, ['-c', 'import venv'], {windowsHide:true}).status !== 0) return t.skip('Python venv unavailable');
+  const dir = await mkdtemp(join(tmpdir(), 'SpinA 中文目录-'));
+  t.after(() => rm(dir, {recursive:true,force:true,maxRetries:3}));
+  const built = spawnSync(command, ['-m','venv','--without-pip',dir], {windowsHide:true,encoding:'utf8'});
+  assert.equal(built.status,0,built.stderr);
+  const executable = join(dir,process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const result = await pythonInfo(executable,{...process.env,PYTHONIOENCODING:'gbk'});
+  assert.equal(normalize(result.executable),normalize(executable));
+});
 
 test('the browse scenario reports every required check with machine-readable output', async t => {
   const report = await runJson('src/doctor.mjs', ['--json']);

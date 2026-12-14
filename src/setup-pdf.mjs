@@ -4,6 +4,7 @@ import { mkdir, readFile, access } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLocalPath } from './local-path.ts';
+import { pythonInfo } from './python-info.mjs';
 import { replaceFile, saveJson } from './batch-io.mjs';
 
 const exec = promisify(execFile);
@@ -21,8 +22,8 @@ const candidates = [process.env.SPINA_PDF_PYTHON, config.python, 'python', 'pyth
 let python;
 for (const candidate of candidates) {
   try {
-    const result = await exec(candidate, ['-c', 'import sys; print(sys.executable)'], { windowsHide: true, timeout: 15000 });
-    python = result.stdout.trim(); break;
+    python = (await pythonInfo(candidate)).executable;
+    break;
   } catch { /* Try the next configured interpreter. */ }
 }
 if (!python) throw Error('找不到 Python；请安装 Python 或设置 SPINA_PDF_PYTHON');

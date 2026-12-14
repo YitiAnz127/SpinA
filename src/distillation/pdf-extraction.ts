@@ -53,7 +53,10 @@ function runTool(executable: string, args: string[], signal?: AbortSignal): Prom
   signal?.throwIfAborted();
   signal = AbortSignal.any([AbortSignal.timeout(1200000), ...(signal ? [signal] : [])]);
   return new Promise<string>((done, fail) => {
-    const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], signal });
+    // The extractor writes Unicode JSON. An inherited PYTHONIOENCODING takes
+    // precedence over -X utf8 and can corrupt both PDF text and image paths.
+    const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], signal,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
     const chunks: Buffer[] = []; let length = 0; let diagnostic = '';
     let failure: Error | undefined;
     child.stdout.on('data', (bytes: Buffer) => {

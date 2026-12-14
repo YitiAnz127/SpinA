@@ -119,6 +119,25 @@ test('local English and simplified Chinese language models recognize a bilingual
   assert.match(source.pages[0].text, /500 C/);
 });
 
+test('the PDF subprocess emits UTF-8 JSON for a Chinese path even under an ASCII console', { skip: !python }, async t => {
+  const root = await fixture(t);
+  const old = process.env.PYTHONIOENCODING;
+  t.after(() => {
+    if (old === undefined) delete process.env.PYTHONIOENCODING;
+    else process.env.PYTHONIOENCODING = old;
+  });
+  process.env.PYTHONIOENCODING = 'ascii';
+  const local = join(root, '有空格 库');
+  await mkdir(join(local,'data/paper'),{recursive:true});
+  await mkdir(join(local,'.runtime/tessdata'),{recursive:true});
+  for (const name of ['pdf-tools.json','tessdata/eng.traineddata'])
+    await copyFile(join(root,'.runtime',name),join(local,'.runtime',name));
+  await copyFile(join(root,'data/paper/scanned.pdf'),join(local,'data/paper/scanned.pdf'));
+  const [source] = await readSources(local, [{path:'data/paper/scanned.pdf'}]);
+  assert.equal(source.pages[0].extraction_method,'tesseract');
+  assert.match(source.pages[0].text,/500 C/);
+});
+
 test('OCR evidence from same-name PDFs stays isolated across source directories', { skip: !python }, async t => {
   const root = await fixture(t);
   for (const name of ['a', 'b']) await mkdir(resolve(root, 'data/paper', name));

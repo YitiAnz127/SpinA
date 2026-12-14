@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { gptRuntimePaths } from './gpt-profile.mjs';
+import { pythonInfo } from './python-info.mjs';
 import { promisify } from 'node:util';
 import { access, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -29,12 +30,6 @@ const usage = `SpinA 环境诊断
 
 const exists = async path => { try { await access(path); return true; } catch { return false; } };
 
-async function pythonVersion(python) {
-  const result = await exec(python, ['-c', 'import sys; print(sys.executable); print("%d.%d" % sys.version_info[:2])'], { windowsHide: true, timeout: 15000 });
-  const [executable, version] = result.stdout.trim().split(/\r?\n/);
-  return { executable, version };
-}
-
 async function pdfDependencies(python) {
   const requirements = (await readFile(resolve(root, 'requirements-pdf.txt'), 'utf8')).split(/\r?\n/)
     .filter(line => line.trim() && !line.trim().startsWith('#')).map(line => {
@@ -56,7 +51,7 @@ async function checkPdf() {
     resolve(root, process.platform === 'win32' ? '.runtime/pdf-python/Scripts/python.exe' : '.runtime/pdf-python/bin/python')].filter(Boolean);
   let python = null, version = null;
   for (const candidate of candidates) {
-    try { const info = await pythonVersion(candidate); python = info.executable; version = info.version; break; } catch { /* try next */ }
+    try { const info = await pythonInfo(candidate); python = info.executable; version = info.version; break; } catch { /* try next */ }
   }
   let dependencies = [], complete = false;
   if (python) {
