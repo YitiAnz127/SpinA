@@ -12,3 +12,4 @@ resources/**/*.css text eol=lf
 resources/**/*.html text eol=lf
 src/setup-desktop.mjs text eol=lf
 tests/desktop-*.test.mjs text eol=lf
+*.cmd text eol=crlf

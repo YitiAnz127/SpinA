@@ -17,6 +17,9 @@ node_modules/
 /manifest.json
 /README-data.md
 /release-assets/
+/SpinA.zip
+/dist/
+/提交版/
 
 # 本地构建、诊断和运行产物
 /node.exe

@@ -1,8 +1,17 @@
 # 论文与知识库安装
 
-桌面版读取 `data/distillation/spina.sqlite`。源码树中的 `data/demo/spina.sqlite` 是另一个只读快照，仅供演示与回归测试。请从 [spina-data-20261213](https://github.com/YitiAnz127/SpinA/releases/tag/spina-data-20261213) 下载配套工作库、题录、原页快照、索引、正文 PDF 与补充材料。
+桌面版读取 `data/distillation/spina.sqlite`。源码树中的 `data/demo/spina.sqlite` 是另一个只读快照，仅供演示与回归测试。
+
+**已下载 [SpinA.zip](https://github.com/YitiAnz127/SpinA/releases/download/spina-project-20261214/SpinA.zip) 的用户**直接按[项目首页](../README.md#windows-桌面版)首次配置即可。项目包已有工作库、题录、检索索引、原页快照、回放数据和工作库能定位到的全部 284 个 PDF 文件。包内的 `data/project-manifest.json` 记录这 297 个数据文件的长度和 SHA-256。不要再叠加解压数据分卷。
 
 **原页覆盖范围**按工作库的论文编号与记录来源路径去重后有 412 组来源。发行时 285 组能与原件及页快照核对，覆盖 266 篇论文、3,355 页。另有 127 组来源涉及 126 篇论文，记录所指原件在整理时已缺失。仍可查阅已有结构化字段和短引文。额外收集的同主题文件不能自动替代这些来源。
+
+## 从源码安装
+
+如果使用 Git 克隆或 GitHub 自动生成的 Source code，请从下列两种方式中选择一种。全程使用新的项目目录。
+
+1. **只需要工作库和配套论文**。从相同版本的 `SpinA.zip` 中复制 `data` 目录下的 `distillation`、`literature`、`paper`、`replay` 及 `project-manifest.json` 至源码的 `data` 下，运行根目录的「首次配置.cmd」。
+2. **还需要未入库论文与补充材料**。从 [spina-data-20261213](https://github.com/YitiAnz127/SpinA/releases/tag/spina-data-20261213) 下载全部分卷，按下方步骤操作。分卷的清单与项目包清单不同。
 
 ## 新安装
 
