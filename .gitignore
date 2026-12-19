@@ -33,7 +33,6 @@ __pycache__/
 reports/
 backups/
 exports/
-.workbuddy-ai/
 *.log
 .npmrc
 
